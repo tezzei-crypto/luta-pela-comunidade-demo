@@ -8,7 +8,7 @@ const cleanReason = p => {
 };
 function keys(p, permitted) {if(!p || Array.isArray(p) || Object.keys(p).some(k=>!permitted.includes(k))) fail('Dados de graduação inválidos.');}
 
-export function studentProgression({db,get,all,run,tx,requireRole,audit,officialStart=()=>''}) {
+export function studentProgression({db,get,all,run,tx,requireRole,audit,officialStart=()=>'',absenceStart=()=>''}) {
   db.exec(`CREATE TABLE IF NOT EXISTS graduation_policy(id INTEGER PRIMARY KEY CHECK(id=1),lessons_per_degree INTEGER NOT NULL,version INTEGER NOT NULL);
     INSERT OR IGNORE INTO graduation_policy VALUES(1,48,1);
     CREATE TABLE IF NOT EXISTS student_graduation(student_id TEXT PRIMARY KEY REFERENCES students(id),belt TEXT NOT NULL,degrees INTEGER NOT NULL CHECK(degrees BETWEEN 0 AND 4),last_graduation_date TEXT NOT NULL,version INTEGER NOT NULL);
@@ -41,7 +41,7 @@ export function studentProgression({db,get,all,run,tx,requireRole,audit,official
   function snapshot(id,until=localDay()) {
     const p=profile(id),rule=policy(),list=rows(id,until),cycle=p.version?list.filter(r=>r.day>p.last_graduation_date):[];
     const current=count(cycle),remaining=p.version?Math.max(0,rule.lessons_per_degree-current.present):null;
-    return {official_start_date:officialStart(),profile:p,policy:rule,totals:count(list),cycle:current,remaining_for_degree:p.degrees>=4?0:remaining,
+    return {absence_balance:{from_date:absenceStart(),total:count(list.filter(r=>r.day>=absenceStart())).absent},official_start_date:officialStart(),profile:p,policy:rule,totals:count(list),cycle:current,remaining_for_degree:p.degrees>=4?0:remaining,
       remaining_for_exam:p.version?(p.degrees>=4?0:Math.max(0,3-p.degrees)*rule.lessons_per_degree+remaining):null,
       degree_ready:!!p.version&&p.degrees<4&&remaining===0,exam_ready:!!p.version&&p.degrees===4,
       attendance:list.slice(0,200).map(r=>({...r,testing:r.day<officialStart()})),attendance_count:list.length,

@@ -115,6 +115,44 @@ test('Início oficial: zera testes sem apagar chamadas, interrompe alertas e rec
  assert.equal(history.filter(r=>r.testing).length,3);assert.equal(history.filter(r=>!r.testing).length,1);
 });
 
+test('Reinício somente de faltas preserva presenças, graduação, pendências, histórico e contatos em todos os núcleos',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-01T15:00:00Z')});
+ const f=await fixture(t),day=localDay();await f.lesson(0,'present');for(let i=1;i<6;i++)await f.lesson(i,'absent');await f.lesson(6,null,f.other);
+ const group2=await fixtureGroup(f.store,f.admin.user_id,'valparaiso',[f.pupils[2].id]);
+ const c2=await f.store.createClass(f.admin.user_id,{group_id:group2.id,day:f.dates[2]});await f.store.markAttendance(f.admin.user_id,c2.id,[{id:f.pupils[2].id,status:'absent',version:0}]);
+ await f.store.saveStudentGraduation(f.admin.user_id,f.pupils[0].id,{belt:'Branca',degrees:0,last_graduation_date:'2026-11-01',version:0,reason:'Cadastro fictício de graduação',checked:true});
+ const a=(await f.store.attendanceAlerts(f.admin.user_id))[0];await f.store.attendanceFollowup(f.sec.user_id,a.id,{version:a.version,workflow:'contacted',channel:'whatsapp',outcome:'reached',note:'Contato fictício preservado'});
+ const profile=()=>f.store.studentProgression(f.admin.user_id,f.pupils[0].id),before=await profile();
+ const clock=new Date('2026-12-01T19:00:00-03:00'),issues=await f.store.rollcallIssues(f.admin.user_id,{},clock),rules=await f.store.rollcallSettings(f.admin.user_id),queue=await f.store.classReviewQueue(f.admin.user_id);
+ const readDb=fn=>{const db=new DatabaseSync(path.join(f.dir,'portal.sqlite'));try{return fn(db)}finally{db.close()}};
+ const durable=()=>readDb(db=>Object.fromEntries(['attendance','attendance_changes','classes','class_students','student_graduation','graduation_history','attendance_followups'].map(table=>[table,db.prepare('SELECT * FROM '+table+' ORDER BY rowid').all()])));const original=durable();
+ const settings=await f.store.absencePolicy(f.admin.user_id),input={threshold:settings.threshold,version:settings.version,count_from:day};
+ const preview=await f.store.previewAbsencePolicy(f.admin.user_id,input);assert.deepEqual(preview.impact,{active_before:1,active_after:0});assert.equal((await profile()).absence_balance.total,5);assert.deepEqual(durable(),original);
+ const save={...input,preview_token:preview.preview_token,reason:'Novo ciclo somente das faltas; preservar frequência histórica'};
+ await f.store.saveAbsencePolicy(f.admin.user_id,save);
+ const after=await profile();assert.deepEqual(after.absence_balance,{from_date:day,total:0});
+ for(const key of ['totals','cycle','remaining_for_degree','remaining_for_exam','profile','attendance','history'])assert.deepEqual(after[key],before[key],key);
+ assert.equal((await f.store.studentProgression(f.admin.user_id,f.pupils[2].id)).absence_balance.total,0);
+ assert.deepEqual(await f.store.rollcallIssues(f.admin.user_id,{},clock),issues);assert.deepEqual(await f.store.rollcallSettings(f.admin.user_id),rules);assert.deepEqual(await f.store.classReviewQueue(f.admin.user_id),queue);assert.deepEqual(durable(),original);
+ assert.equal((await f.store.absenceAttention(f.admin.user_id)).alerts.length,0);assert.equal(f.store.absenceWhatsappTargets().length,0);assert.equal((await f.store.attendanceAlert(f.admin.user_id,a.id)).signal,'reset');assert.equal((await f.store.attendanceAlert(f.admin.user_id,a.id)).history[0].channel,'whatsapp');
+ assert.equal(readDb(db=>db.prepare("SELECT count(*) AS n FROM attendance_notices WHERE status IN ('pending','retry')").get().n),0);assert.equal(f.mail.length,0);
+ const report=await f.store.attendanceReport(f.admin.user_id,{from:f.dates[0],to:day});assert.equal(report.totals.absent,6);assert.equal(report.totals.present,1);assert.equal(report.absence_count_from,day);
+ await assert.rejects(f.store.saveAbsencePolicy(f.admin.user_id,save),{status:409});f.reopen();assert.equal((await profile()).absence_balance.total,0);assert.equal((await f.store.absencePolicy(f.admin.user_id)).history[0].after_count_from,day);
+ const today=await f.store.createClass(f.admin.user_id,{group_id:f.group.id,day});await f.store.markAttendance(f.teacher.user_id,today.id,[{id:f.pupils[0].id,status:'absent',version:0}]);assert.equal((await profile()).absence_balance.total,1);assert.equal((await f.store.absenceAttention(f.admin.user_id)).alerts.length,0);
+ for(let offset=1;offset<=2;offset++){t.mock.timers.setTime(Date.parse('2026-12-01T15:00:00Z')+offset*86400000);const c=await f.store.createClass(f.admin.user_id,{group_id:f.group.id,day:localDay()});await f.store.markAttendance(f.teacher.user_id,c.id,[{id:f.pupils[0].id,status:'absent',version:0}])}
+ const fresh=(await f.store.absenceAttention(f.admin.user_id)).alerts;assert.equal(fresh.length,1);assert.equal(fresh[0].streak,3);assert.notEqual(fresh[0].id,a.id);assert.ok(fresh[0].evidence.every(r=>r.day>=day));assert.equal(f.mail.length,0);
+});
+
+test('Reinício de faltas exige admin, data válida, motivo, prévia da mesma data e versão atual',async t=>{
+ const f=await fixture(t),settings=await f.store.absencePolicy(f.admin.user_id),data={threshold:3,version:settings.version,count_from:localDay()};
+ for(const count_from of ['2026-02-30','2099-01-01','01/12/2026',null,1])await assert.rejects(f.store.previewAbsencePolicy(f.admin.user_id,{...data,count_from}),{status:400});
+ for(const member of [f.sec,f.teacher,f.guardian]){await assert.rejects(f.store.previewAbsencePolicy(member.user_id,data),{status:403});const token=await f.login(member.email);assert.equal((await f.request(token,'/attendance-alerts/settings','PATCH',data)).status,403)}
+ const preview=await f.store.previewAbsencePolicy(f.admin.user_id,data),save={...data,preview_token:preview.preview_token,reason:'Reinício fictício'};
+ await assert.rejects(f.store.saveAbsencePolicy(f.admin.user_id,{...save,count_from:f.dates[0]}),{status:400});await assert.rejects(f.store.saveAbsencePolicy(f.admin.user_id,{...save,reason:''}),{status:400});
+ await f.store.saveAbsencePolicy(f.admin.user_id,save);const current=await f.store.absencePolicy(f.admin.user_id);assert.equal(current.count_from,data.count_from);
+ const legacy={threshold:5,version:current.version},p=await f.store.previewAbsencePolicy(f.admin.user_id,legacy);await f.store.saveAbsencePolicy(f.admin.user_id,{...legacy,preview_token:p.preview_token,reason:'Mudança de limite sem alterar início'});assert.equal((await f.store.absencePolicy(f.admin.user_id)).count_from,data.count_from);
+});
+
 test('Preferência de email: admin silenciado não recebe faltas nem chamadas; mantém acesso e os demais destinatários',async t=>{
  const f=await fixture(t),muted=await f.store.saveStaffAccount(f.admin.user_id,null,{name:'Admin Silenciado',email:'muted@example.test',phone:'+852 6402 0000',role:'admin',active:true,email_enabled:false,version:0});
  assert.equal(muted.email_enabled,false);assert.equal((await f.store.member(muted.user_id)).active,true);

@@ -114,7 +114,7 @@ export function createSqliteStore(env,{transport=fetch}={}){
  const api={
   ...siteEditor({db,get,all,run,tx,requireRole,scope,audit,objectPath}),
   ...diagnostics({db,get,all,run,tx,requireRole,scope,audit}),
-  ...contactSettings({db,get,run,tx,requireRole,audit}),...insights,...rollcalls,...staff,...project,...evidence,...teaching,...professionals,...scheduling,...workforceTools({db,get,all,run,tx,requireRole,scope,audit}),...studentDetails({db,get,all,run,tx,requireRole,scope,audit,officialStart,onManualRegistration:(actor,p,id)=>{if(p.quick_intake_id)api.attachIntakeRegistration(actor,p.quick_intake_id,id)}}),
+  ...contactSettings({db,get,run,tx,requireRole,audit}),...insights,...rollcalls,...staff,...project,...evidence,...teaching,...professionals,...scheduling,...workforceTools({db,get,all,run,tx,requireRole,scope,audit}),...studentDetails({db,get,all,run,tx,requireRole,scope,audit,officialStart,absenceStart:()=>insights.readAbsencePolicy().count_from,onManualRegistration:(actor,p,id)=>{if(p.quick_intake_id)api.attachIntakeRegistration(actor,p.quick_intake_id,id)}}),
   ...agendaNotices,
   ...whatsappNotices({db,get,all,run,tx,requireRole,audit,env,transport,targets:()=>[...insights.absenceWhatsappTargets(),...rollcalls.rollcallWhatsappTargets()]}),
   ...whatsappAgendaBot({db,get,all,run,tx,env,transport,scheduling,professionalApproved:professionals.professionalApproved,audit}),

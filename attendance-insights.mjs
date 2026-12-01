@@ -36,7 +36,7 @@ export function attendanceInsights({db,get,all,run,tx,requireRole,scope,audit,en
  CREATE INDEX IF NOT EXISTS attendance_alerts_unit ON attendance_alerts(unit,signal,last_day);
  CREATE INDEX IF NOT EXISTS attendance_notices_due ON attendance_notices(status,next_attempt);`);
  if(!all('PRAGMA table_info(attendance_notices)').some(c=>c.name==='payload'))db.exec("ALTER TABLE attendance_notices ADD COLUMN payload TEXT NOT NULL DEFAULT ''");
- const policy=absencePolicy({db,get,all,run,tx,requireRole,audit,impact:threshold=>({active_before:countActive(policy.readAbsencePolicy().threshold),active_after:countActive(threshold)}),onChange:()=>reconcile()});
+ const policy=absencePolicy({db,get,all,run,tx,requireRole,audit,impact:(threshold,from)=>({active_before:countActive(policy.readAbsencePolicy().threshold),active_after:countActive(threshold,from)}),onChange:()=>reconcile()});
  const stamp=()=>new Date().toISOString();
  function allowed(actor){const m=requireRole(actor,ROLES);if(['admin','secretary'].includes(m.role))return scope.units(actor);
   const p=get("SELECT * FROM professional_profiles WHERE user_id=? AND status='verified' AND review_until>=?",actor,localDay());
@@ -63,13 +63,13 @@ export function attendanceInsights({db,get,all,run,tx,requireRole,scope,audit,en
   FROM classes c JOIN attendance a ON a.class_id=c.id JOIN students s ON s.id=a.student_id LEFT JOIN members m ON m.user_id=a.updated_by
   WHERE c.group_id IS NULL AND c.day BETWEEN ? AND ? ORDER BY day,time,class_id,student_id`,from,to,from,to);
  }
- function countActive(threshold){
-  const pairs=new Map();for(const row of source()){if(!row.group_id||row.cancelled)continue;const key=row.student_id+'|'+row.group_id;if(!pairs.has(key))pairs.set(key,[]);pairs.get(key).push(row)}
+ function countActive(threshold,from=policy.readAbsencePolicy().count_from){
+  const pairs=new Map();for(const row of source(from||undefined)){if(!row.group_id||row.cancelled)continue;const key=row.student_id+'|'+row.group_id;if(!pairs.has(key))pairs.set(key,[]);pairs.get(key).push(row)}
   let count=0;for(const rows of pairs.values()){const last=rows.at(-1);if(!get("SELECT 1 FROM group_students gs JOIN class_groups g ON g.id=gs.group_id JOIN students s ON s.id=gs.student_id WHERE gs.group_id=? AND gs.student_id=? AND g.active=1 AND s.status='approved'",last.group_id,last.student_id))continue;for(const ep of absenceEpisodes(rows,threshold)){if(ep.last!==last)continue;const old=get('SELECT workflow FROM attendance_alerts WHERE student_id=? AND group_id=? AND first_class_id=?',last.student_id,last.group_id,ep.start.class_id);if(old?.workflow!=='closed')count++}}return count;
  }
  function reconcile(){
   const byPair=new Map(),seen=new Set(),day=localDay();
-  for(const r of source()){if(!r.group_id||r.cancelled)continue;const key=r.student_id+'|'+r.group_id;if(!byPair.has(key))byPair.set(key,[]);byPair.get(key).push(r)}
+  for(const r of source(policy.readAbsencePolicy().count_from||undefined)){if(!r.group_id||r.cancelled)continue;const key=r.student_id+'|'+r.group_id;if(!byPair.has(key))byPair.set(key,[]);byPair.get(key).push(r)}
   for(const rows of byPair.values()){
    const latest=rows.at(-1),enrolled=get("SELECT 1 FROM group_students gs JOIN class_groups g ON g.id=gs.group_id JOIN students s ON s.id=gs.student_id WHERE gs.group_id=? AND gs.student_id=? AND g.active=1 AND s.status='approved'",latest.group_id,latest.student_id);
    for(const e of absenceEpisodes(rows,policy.readAbsencePolicy().threshold)){
@@ -84,7 +84,7 @@ export function attendanceInsights({db,get,all,run,tx,requireRole,scope,audit,en
     if(signal==='active'&&old.workflow!=='closed')for(const r of recipients(latest.unit,latest.group_id).filter(r=>emailAllowed(r.user_id)))run('INSERT OR IGNORE INTO attendance_notices(alert_id,recipient_id,updated_at) VALUES(?,?,?)',old.id,r.user_id,now);
    }
   }
-  for(const old of all("SELECT id,student_id FROM attendance_alerts WHERE signal<>'corrected'"))if(!seen.has(old.id)){run("UPDATE attendance_alerts SET signal='corrected',version=version+1,updated_at=? WHERE id=?",stamp(),old.id);audit('system','attendance.alert.revised:'+old.id,old.student_id)}
+  for(const old of all("SELECT id,student_id,last_day,signal FROM attendance_alerts"))if(!seen.has(old.id)){const signal=old.last_day<policy.readAbsencePolicy().count_from?'reset':'corrected';if(old.signal===signal)continue;run("UPDATE attendance_alerts SET signal=?,version=version+1,updated_at=? WHERE id=?",signal,stamp(),old.id);audit('system','attendance.alert.revised:'+old.id,old.student_id)}
   run("UPDATE attendance_notices SET status='cancelled',updated_at=? WHERE status IN ('pending','retry') AND alert_id IN (SELECT id FROM attendance_alerts WHERE signal<>'active' OR workflow='closed')",stamp());
   run("UPDATE attendance_notices SET status='pending',updated_at=? WHERE status='cancelled' AND first_attempt=0 AND alert_id IN (SELECT id FROM attendance_alerts WHERE signal='active' AND workflow<>'closed')",stamp());
  }
@@ -100,7 +100,7 @@ export function attendanceInsights({db,get,all,run,tx,requireRole,scope,audit,en
   const result=[...summary.values()].map(r=>{const marked=r.present+r.absent+r.justified,total=marked+r.unmarked;return {...r,marked,total,frequency:marked?Math.round(1000*r.present/marked)/10:null,completion:total?Math.round(1000*marked/total)/10:null}}).sort((a,b)=>a.unit.localeCompare(b.unit)||a.class.localeCompare(b.class)||a.name.localeCompare(b.name,'pt-BR'));
   const lessons=all('SELECT * FROM classes WHERE day BETWEEN ? AND ? ORDER BY day DESC,time',from<officialStart()?officialStart():from,to).filter(matches).map(c=>{const list=records.filter(r=>r.class_id===c.id);return {...c,total:list.length,marked:list.filter(r=>r.status!=='unmarked').length,present:list.filter(r=>r.status==='present').length,absent:list.filter(r=>r.status==='absent').length,justified:list.filter(r=>r.status==='justified').length,unmarked:list.filter(r=>r.status==='unmarked').length}});
   const totals=result.reduce((a,r)=>{for(const k of ['present','absent','justified','unmarked','marked','total'])a[k]+=r[k];return a},{present:0,absent:0,justified:0,unmarked:0,marked:0,total:0});
-  return {official_start_date:officialStart(),absence_threshold:policy.readAbsencePolicy().threshold,generated_at:stamp(),from,to,unit:f.unit,group_id:f.group_id,summary:result,records,lessons,totals:{...totals,students:new Set(result.map(r=>r.student_id)).size,classes:lessons.filter(c=>!c.cancelled).length,frequency:totals.marked?Math.round(1000*totals.present/totals.marked)/10:null}};
+  return {official_start_date:officialStart(),absence_threshold:policy.readAbsencePolicy().threshold,absence_count_from:policy.readAbsencePolicy().count_from,generated_at:stamp(),from,to,unit:f.unit,group_id:f.group_id,summary:result,records,lessons,totals:{...totals,students:new Set(result.map(r=>r.student_id)).size,classes:lessons.filter(c=>!c.cancelled).length,frequency:totals.marked?Math.round(1000*totals.present/totals.marked)/10:null}};
  }
  const deliverDigest=attendanceMail({db,get,all,run,tx,env,transport,recipients,emailAllowed,threshold:()=>policy.readAbsencePolicy().threshold});
  let delivering=false;
@@ -114,7 +114,7 @@ export function attendanceInsights({db,get,all,run,tx,requireRole,scope,audit,en
     .filter(a=>m.role==='teacher'?groupTeachers(a.unit,a.group_id).some(t=>t.user_id===actor):units.includes(a.unit))
     .map(a=>({...a,evidence:JSON.parse(a.evidence)}));
    // Teachers receive evidence for their own groups, never family contacts or case notes.
-   return {threshold:policy.readAbsencePolicy().threshold,alerts};
+   return {threshold:policy.readAbsencePolicy().threshold,absence_count_from:policy.readAbsencePolicy().count_from,alerts};
   },
   reconcileAttendanceAlerts:()=>tx(reconcile),attendanceReconcile:reconcile,
   async attendanceReport(actor,p){requireRole(actor,ROLES);tx(reconcile);audit(actor,'attendance.report');return report(actor,p)},
