@@ -15,6 +15,7 @@ export function rollcallTools({db,get,all,run,tx,requireRole,scope,audit,env,tra
  CREATE TABLE IF NOT EXISTS rollcall_closures(issue_id TEXT PRIMARY KEY REFERENCES rollcall_issues(id),reason TEXT NOT NULL,closed_by TEXT NOT NULL REFERENCES members(user_id),closed_at TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS rollcall_policy(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS rollcall_notice_history(id TEXT PRIMARY KEY,issue_id TEXT NOT NULL,recipient_id TEXT NOT NULL,sequence INTEGER NOT NULL,provider_id TEXT NOT NULL,sent_at INTEGER NOT NULL,UNIQUE(issue_id,recipient_id,sequence));`);
+ if(!all('PRAGMA table_info(rollcall_closures)').some(c=>c.name==='class_id'))db.exec('ALTER TABLE rollcall_closures ADD COLUMN class_id TEXT REFERENCES classes(id)');
  const columns=new Set(all('PRAGMA table_info(rollcall_notices)').map(c=>c.name));
  for(const [name,type]of Object.entries({send_count:'INTEGER NOT NULL DEFAULT 0',last_sent:'INTEGER NOT NULL DEFAULT 0',claim_token:"TEXT NOT NULL DEFAULT ''",lease_until:'INTEGER NOT NULL DEFAULT 0',last_error:"TEXT NOT NULL DEFAULT ''",payload:"TEXT NOT NULL DEFAULT ''"}))if(!columns.has(name))db.exec('ALTER TABLE rollcall_notices ADD COLUMN '+name+' '+type);
  run("UPDATE rollcall_notices SET send_count=1,last_sent=first_attempt WHERE status='accepted' AND send_count=0");
@@ -28,6 +29,7 @@ export function rollcallTools({db,get,all,run,tx,requireRole,scope,audit,env,tra
  // A monitor record does not grant portal access or consent. Match an existing active
  // staff account in this unit; the WhatsApp sender rechecks that account's opt-in.
  const monitorRecipients=unit=>all("SELECT DISTINCT m.user_id FROM monitors p JOIN monitor_units u ON u.monitor_id=p.id JOIN members m ON lower(m.email)=lower(p.email) WHERE p.active=1 AND p.email<>'' AND u.unit=? AND m.active=1 AND m.role IN ('admin','secretary','teacher')",unit);
+ const untouchedClass=id=>!id||(!get("SELECT 1 FROM attendance WHERE class_id=? AND status<>'unmarked' LIMIT 1",id)&&!get('SELECT 1 FROM attendance_changes WHERE class_id=? LIMIT 1',id)&&!get('SELECT 1 FROM visitor_attendance WHERE class_id=? LIMIT 1',id)&&!get("SELECT 1 FROM provisional_class_roster WHERE class_id=? AND status<>'unmarked' LIMIT 1",id));
  function reconcile(clock=new Date()){
   const p=policy(),now=+clock,today=brDay(clock),start=get("SELECT value FROM attendance_monitor_settings WHERE key='start_day'").value;
   // Never invent obligations before installation or before a group's creation.
@@ -43,8 +45,8 @@ export function rollcallTools({db,get,all,run,tx,requireRole,scope,audit,env,tra
    const roster=c?all('SELECT student_id FROM class_students WHERE class_id=?',c.id):all("SELECT gs.student_id FROM group_students gs JOIN students s ON s.id=gs.student_id WHERE gs.group_id=? AND s.status='approved'",g.id);
    const provisional=c?all('SELECT id,status FROM provisional_class_roster WHERE class_id=?',c.id):all("SELECT r.id,'unmarked' AS status FROM group_registrations gr JOIN registrations r ON r.id=gr.registration_id WHERE gr.group_id=? AND r.status IN ('pending','needs_info') AND r.student_id IS NULL",g.id);roster.push(...provisional);
    const marked=(c?Number(get("SELECT count(*) AS n FROM attendance a JOIN class_students cs ON cs.class_id=a.class_id AND cs.student_id=a.student_id WHERE a.class_id=? AND a.status<>'unmarked'",c.id).n):0)+provisional.filter(r=>r.status!=='unmarked').length;
-   const closure=old&&get('SELECT issue_id FROM rollcall_closures WHERE issue_id=?',old.id);
-   const status=day<officialStart()?'testing':c?.cancelled||!g.active?'cancelled':!c&&closure?'closed_without_roster':!roster.length||marked>=roster.length?'resolved':'open';
+   const closure=old&&get('SELECT class_id FROM rollcall_closures WHERE issue_id=?',old.id);
+   const status=day<officialStart()?'testing':c?.cancelled||!g.active?'cancelled':closure&&(c?.id||null)===closure.class_id&&marked===0&&untouchedClass(c?.id)?'closed_without_roster':!roster.length||marked>=roster.length?'resolved':'open';
    if(!old&&status!=='open')continue;
    const reason=!assigned.length?'Turma sem professor habilitado vinculado':!c?'Chamada não aberta':'Chamada incompleta',stamp=clock.toISOString(),teacherJson=JSON.stringify(assigned.map(({user_id,name})=>({user_id,name}))),id=old?.id||randomUUID();
    if(!old){run('INSERT INTO rollcall_issues VALUES(?,?,?,?,?,?,?,?,?,?,?)',id,g.id,day,g.unit,status,roster.length,marked,teacherJson,reason,stamp,stamp);audit('system','rollcall.issue.created:'+id)}
@@ -82,7 +84,7 @@ export function rollcallTools({db,get,all,run,tx,requireRole,scope,audit,env,tra
    const m=access(actor);tx(()=>reconcile(clock));
    return all('SELECT i.*,g.label,g.start_time,g.end_time,c.id AS class_id FROM rollcall_issues i JOIN class_groups g ON g.id=i.group_id LEFT JOIN classes c ON c.group_id=i.group_id AND c.day=i.day ORDER BY day DESC,g.start_time')
     .filter(r=>r.day>=officialStart()&&(m.role!=='secretary'||scope.permits(actor,r.unit))&&(!p.unit||r.unit===p.unit)&&(!p.group_id||r.group_id===p.group_id)&&(!p.status||r.status===p.status)&&(m.role!=='teacher'||teachers({id:r.group_id,unit:r.unit}).some(t=>t.user_id===actor)))
-    .map(r=>({...r,closure:get('SELECT reason,closed_by,closed_at FROM rollcall_closures WHERE issue_id=?',r.id)||null,can_close_without_roster:m.role==='admin'&&r.status==='open'&&!r.class_id&&r.marked===0&&r.day<brDay(clock),can_write:canAttendanceWrite(actor,{unit:r.unit,group_id:r.group_id}),notify_after:new Date(+new Date(r.day+'T'+r.end_time+':00-03:00')+policy().grace_minutes*60000).toISOString(),within_grace:+clock<+new Date(r.day+'T'+r.end_time+':00-03:00')+policy().grace_minutes*60000,teachers:JSON.parse(r.teachers),notifications:all('SELECT n.recipient_id,m.email,m.role,n.status,n.send_count,n.last_sent,n.last_error FROM rollcall_notices n JOIN members m ON m.user_id=n.recipient_id WHERE n.issue_id=?',r.id).filter(n=>m.role!=='teacher'||n.recipient_id===actor)}));
+    .map(r=>({...r,closure:get('SELECT reason,closed_by,closed_at FROM rollcall_closures WHERE issue_id=?',r.id)||null,can_close_without_roster:m.role==='admin'&&r.status==='open'&&untouchedClass(r.class_id)&&r.marked===0&&r.day<brDay(clock),can_write:canAttendanceWrite(actor,{unit:r.unit,group_id:r.group_id}),notify_after:new Date(+new Date(r.day+'T'+r.end_time+':00-03:00')+policy().grace_minutes*60000).toISOString(),within_grace:+clock<+new Date(r.day+'T'+r.end_time+':00-03:00')+policy().grace_minutes*60000,teachers:JSON.parse(r.teachers),notifications:all('SELECT n.recipient_id,m.email,m.role,n.status,n.send_count,n.last_sent,n.last_error FROM rollcall_notices n JOIN members m ON m.user_id=n.recipient_id WHERE n.issue_id=?',r.id).filter(n=>m.role!=='teacher'||n.recipient_id===actor)}));
   },
   async closeRollcallWithoutRoster(actor,id,p,clock=new Date()){return tx(()=>{
    requireRole(actor,['admin']);
@@ -90,9 +92,10 @@ export function rollcallTools({db,get,all,run,tx,requireRole,scope,audit,env,tra
    const old=get('SELECT * FROM rollcall_closures WHERE issue_id=?',id),reason=p.reason.trim();
    if(old){if(old.reason!==reason||old.closed_by!==actor)fail('Já existe um encerramento administrativo para esta aula.',409);return {repeated:true,closure:old};}
    reconcile(clock);const i=get('SELECT * FROM rollcall_issues WHERE id=?',id);if(!i)fail('Pendência não localizada.',404);
-   if(i.status!=='open'||i.marked!==0||i.day>=brDay(clock)||get('SELECT id FROM classes WHERE group_id=? AND day=?',i.group_id,i.day))fail('Use a chamada existente para conferir os registros. O encerramento sem lista exige uma aula passada cuja chamada não foi aberta.',409);
+   const c=get('SELECT id FROM classes WHERE group_id=? AND day=?',i.group_id,i.day);
+   if(i.status!=='open'||i.marked!==0||i.day>=brDay(clock)||!untouchedClass(c?.id))fail('O encerramento sem lista exige uma aula passada sem marcações de frequência, visitantes ou alterações anteriores na chamada.',409);
    if(typeof p.expected_updated_at!=='string'||p.expected_updated_at!==i.updated_at)fail('A pendência mudou. Atualize antes de encerrar.',409);
-   const stamp=clock.toISOString();run('INSERT INTO rollcall_closures VALUES(?,?,?,?)',id,reason,actor,stamp);
+   const stamp=clock.toISOString();run('INSERT INTO rollcall_closures(issue_id,reason,closed_by,closed_at,class_id) VALUES(?,?,?,?,?)',id,reason,actor,stamp,c?.id||null);
    audit(actor,'rollcall.closed_without_roster:'+id);reconcile(clock);
    return {repeated:false,closure:get('SELECT * FROM rollcall_closures WHERE issue_id=?',id)};
   })},

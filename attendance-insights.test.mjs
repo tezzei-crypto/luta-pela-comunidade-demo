@@ -56,19 +56,38 @@ test('Encerramento sem lista: autoria, repetição e reinício preservam frequê
  assert.equal((await f.base.store.rollcallIssues(f.admin.user_id)).find(i=>i.id===f.issue.id).status,'resolved');assert.equal(db.prepare('SELECT count(*) n FROM rollcall_closures').get().n,1);db.close();
 });
 
-test('Encerramento sem lista: API exige administrador, motivo, confirmação e versão atual; chamada existente não pode ser dispensada',async t=>{
+test('Encerramento sem lista: API exige administrador, motivo, confirmação e versão atual; chamada com frequência não pode ser dispensada',async t=>{
  const f=await closureFixture(t),route='/rollcall-issues/'+f.issue.id+'/close-without-roster';
  for(const m of [f.teacher,f.sec,f.guardian])assert.equal((await f.request(await f.login(m.email),route,'POST',f.p)).status,403);
  const token=await f.login(f.admin.email);
  for(const data of [{...f.p,held:false},{...f.p,reason:'curto'}])assert.equal((await f.request(token,route,'POST',data)).status,400);
  assert.equal((await f.request(token,route,'POST',{...f.p,expected_updated_at:'stale'})).status,409);
  const c=await f.store.createClass(f.admin.user_id,{group_id:f.group.id,day:f.issue.day});
+ await f.store.markAttendance(f.admin.user_id,c.id,[{id:f.pupils[0].id,status:'present',version:0}]);
  assert.equal((await f.request(token,route,'POST',f.p)).status,409);
- assert.equal((await f.store.attendance(f.admin.user_id,c.id)).students.filter(s=>s.status!=='unmarked').length,0);
+ assert.equal((await f.store.attendance(f.admin.user_id,c.id)).students.filter(s=>s.status!=='unmarked').length,1);
  const other=(await f.store.rollcallIssues(f.admin.user_id)).find(i=>i.group_id===f.other.id&&i.day===f.issue.day),otherRoute='/rollcall-issues/'+other.id+'/close-without-roster',data={...f.p,expected_updated_at:other.updated_at};
  assert.equal((await f.request(token,otherRoute,'POST',data)).status,200);assert.equal((await f.request(token,otherRoute,'POST',data)).status,200);
  assert.equal((await f.request(token,otherRoute,'POST',{...data,reason:'Outro motivo não corresponde ao registro existente.'})).status,409);
 });
+test('Encerramento sem lista preserva chamada vazia e confirmação de aula; marcação posterior retoma a pendência',async t=>{
+ const f=await closureFixture(t),c=await f.store.createClass(f.admin.user_id,{group_id:f.group.id,day:f.issue.day});
+ await f.store.classDelivery(f.admin.user_id,c.id,{held:true,version:0});
+ const db=new DatabaseSync(path.join(f.dir,'portal.sqlite'));
+ try{
+  const durable=()=>JSON.stringify(['attendance','attendance_changes','classes','class_students','class_delivery','class_photos'].map(table=>db.prepare('SELECT * FROM '+table).all())),before=durable();
+  const i=(await f.store.rollcallIssues(f.admin.user_id)).find(i=>i.id===f.issue.id);assert.equal(i.can_close_without_roster,true);
+  await f.store.closeRollcallWithoutRoster(f.admin.user_id,i.id,{...f.p,expected_updated_at:i.updated_at});
+  assert.equal((await f.store.rollcallIssues(f.admin.user_id)).find(i=>i.id===f.issue.id).status,'closed_without_roster');assert.equal(durable(),before);
+  f.base.reopen();t.mock.timers.tick(40*86400000);
+  assert.equal((await f.base.store.rollcallIssues(f.admin.user_id)).find(i=>i.id===f.issue.id).status,'closed_without_roster');
+  await f.base.store.markAttendance(f.admin.user_id,c.id,[{id:f.pupils[0].id,status:'present',version:0}]);
+  assert.equal((await f.base.store.rollcallIssues(f.admin.user_id)).find(i=>i.id===f.issue.id).status,'open');
+  await f.base.store.markAttendance(f.admin.user_id,c.id,[{id:f.pupils[0].id,status:'unmarked',version:1}]);
+  const reopened=(await f.base.store.rollcallIssues(f.admin.user_id)).find(i=>i.id===f.issue.id);assert.equal(reopened.status,'open');assert.equal(reopened.can_close_without_roster,false);
+ }finally{db.close()}
+});
+
 test('WhatsApp de chamada inclui monitor ativo do núcleo com conta da equipe, sem duplicar professor nem ampliar acesso',async t=>{
  const f=await fixture(t),clock=new Date(localDay()+'T19:30:00-03:00');
  const data={name:'Monitor Fictício',email:f.otherTeacher.email,phone:'24999999999',notes:'',active:true,version:0,units:['amavale']};

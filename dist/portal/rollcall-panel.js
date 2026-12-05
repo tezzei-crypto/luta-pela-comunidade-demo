@@ -46,7 +46,7 @@ export function startRollcallPanel({api,el,field,action,notice,active,showPanel,
      card.querySelectorAll('p')[1].textContent='Frequência individual não informada. Nenhuma presença, falta ou participação para graduação foi atribuída.';
      card.querySelectorAll('p')[3].textContent='Aula realizada, encerrada administrativamente sem lista de participantes.';
     }
-    if(i.closure)card.append(el('p','Motivo do encerramento: '+i.closure.reason),el('p','Registro administrativo em '+new Date(i.closure.closed_at).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'})+' (Brasília). A autoria permanece no histórico.'),el('p','Se a lista for recuperada, abrir a chamada retoma a conferência normal.'));
+    if(i.closure)card.append(el('p','Motivo do encerramento: '+i.closure.reason),el('p','Registro administrativo em '+new Date(i.closure.closed_at).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'})+' (Brasília). A autoria permanece no histórico.'),el('p','Se a lista for recuperada, abra a chamada e registre as marcações para retomar a conferência normal.'));
     card.append(button(i.status==='closed_without_roster'?'Abrir chamada com lista recuperada':i.status==='open'&&i.can_write!==false?'Preencher chamada':'Consultar chamada',()=>openCall(i)));
     if(s.can_edit&&i.can_close_without_roster){
      const details=el('details'),form=el('form',undefined,{class:'rollcall-closure-form'});details.append(el('summary','Encerrar administrativamente sem lista'));
