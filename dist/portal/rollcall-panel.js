@@ -3,7 +3,7 @@ export function startRollcallPanel({api,el,field,action,notice,active,showPanel,
  let area,content,settingsForm,settingsBaseline='',rendered='',latest;
  const banner=createAttentionNotice({id:'rollcall-banner',el,action});
  const units={amavale:'Amavale',valparaiso:'Valparaíso','vale-do-carangola':'Vale do Carangola'};
- const labels={open:'Pendente',resolved:'Concluída',cancelled:'Cancelada'};
+ const labels={open:'Pendente',resolved:'Concluída',cancelled:'Cancelada',closed_without_roster:'Encerrada sem lista'};
  const snapshot=form=>JSON.stringify([...form.elements].filter(e=>e.name).map(e=>[e.name,e.type==='checkbox'?e.checked:e.value]));
  function button(text,fn){const b=el('button',text,{type:'button',class:'secondary'});b.addEventListener('click',action(fn));return b}
  function settingsEditor(s){
@@ -33,7 +33,7 @@ export function startRollcallPanel({api,el,field,action,notice,active,showPanel,
   if(!s.mail_configured)content.append(el('p','Envio de email indisponível: o servidor ainda precisa de configuração. As pendências permanecem visíveis neste painel.',{class:'form-error',role:'status'}));
   if(!s.teacher_email)content.append(el('p','Emails aos professores desativados. A lista no painel permanece disponível.'));
   const availableUnits=active()?.role==='secretary'?Object.fromEntries(Object.entries(units).filter(([u])=>active().units?.includes(u))):units;
-  const filters=el('form');const uf=field(filters,'Núcleo','unit','',{options:{'':'Todos os núcleos permitidos',...availableUnits}}),sf=field(filters,'Situação','status','open',{options:{open:'Chamadas a concluir',resolved:'Concluídas',cancelled:'Canceladas','':'Todas'}});filters.addEventListener('submit',e=>e.preventDefault());content.append(filters);
+  const filters=el('form');const uf=field(filters,'Núcleo','unit','',{options:{'':'Todos os núcleos permitidos',...availableUnits}}),sf=field(filters,'Situação','status','open',{options:{open:'Chamadas a concluir',resolved:'Concluídas',closed_without_roster:'Encerradas sem lista',cancelled:'Canceladas','':'Todas'}});filters.addEventListener('submit',e=>e.preventDefault());content.append(filters);
   const list=el('div');content.append(list);
   const draw=()=>{
    list.replaceChildren();const visible=issues.filter(i=>(!uf.value||i.unit===uf.value)&&(!sf.value||i.status===sf.value));
@@ -42,7 +42,19 @@ export function startRollcallPanel({api,el,field,action,notice,active,showPanel,
     const card=el('article',undefined,{class:'report-record'});
     card.append(el('h3',`${i.status==='open'&&i.within_grace?'Dentro do prazo':labels[i.status]} · ${i.label}`),el('p',`${i.day.split('-').reverse().join('/')} · ${i.start_time}–${i.end_time} · ${units[i.unit]||i.unit}`),el('p',`${i.marked} de ${i.expected} alunos com marcação · ${Math.max(0,i.expected-i.marked)} por preencher`),el('p','Professor(es): '+(i.teachers.map(t=>t.name).join(', ')||'Nenhum professor habilitado vinculado')),el('p',i.status==='open'?i.reason:i.status==='resolved'?'Pendência encerrada: todas as marcações foram feitas ou não há alunos a conferir.':'Aula cancelada ou turma desativada.'));
     if(i.status==='open')card.append(el('p','Prazo para concluir: '+new Date(i.notify_after).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'})+' (Brasília).'+(i.within_grace?' Nenhum novo aviso será enviado antes desse prazo.':'')));
-    card.append(button(i.status==='open'&&i.can_write!==false?'Preencher chamada':'Consultar chamada',()=>openCall(i)));
+    if(i.status==='closed_without_roster'){
+     card.querySelectorAll('p')[1].textContent='Frequência individual não informada. Nenhuma presença, falta ou participação para graduação foi atribuída.';
+     card.querySelectorAll('p')[3].textContent='Aula realizada, encerrada administrativamente sem lista de participantes.';
+    }
+    if(i.closure)card.append(el('p','Motivo do encerramento: '+i.closure.reason),el('p','Registro administrativo em '+new Date(i.closure.closed_at).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'})+' (Brasília). A autoria permanece no histórico.'),el('p','Se a lista for recuperada, abrir a chamada retoma a conferência normal.'));
+    card.append(button(i.status==='closed_without_roster'?'Abrir chamada com lista recuperada':i.status==='open'&&i.can_write!==false?'Preencher chamada':'Consultar chamada',()=>openCall(i)));
+    if(s.can_edit&&i.can_close_without_roster){
+     const details=el('details'),form=el('form',undefined,{class:'rollcall-closure-form'});details.append(el('summary','Encerrar administrativamente sem lista'));
+     form.append(el('p','Somente para aula passada que aconteceu, mas cuja lista não foi recuperada. Encerra a cobrança sem registrar presença, falta ou crédito de graduação. Se a aula não aconteceu, registre o cancelamento na chamada.'));
+     const reason=field(form,'Motivo do encerramento sem lista','reason','');reason.required=true;reason.minLength=20;reason.maxLength=1000;
+     const label=el('label',undefined,{class:'check-label'}),held=el('input',undefined,{type:'checkbox',name:'held',required:''});label.append(held,document.createTextNode('Confirmo que a aula aconteceu e que não disponho da lista de participantes.'));form.append(label,el('button','Salvar encerramento sem lista'));
+     form.addEventListener('submit',action(async()=>{const saved=await api('/rollcall-issues/'+i.id+'/close-without-roster',{method:'POST',data:{reason:reason.value,held:held.checked,expected_updated_at:i.updated_at}});form.reset();notice(saved.message);await refresh(true);}));details.append(form);card.append(details);
+    }
     if(!i.teachers.length&&s.can_edit)card.append(button('Conferir professores da turma',()=>showPanel('groups-area')));
     const delivery=el('details');delivery.append(el('summary','Avisos e acompanhamento'));
     if(!i.notifications.length)delivery.append(el('p','Sem destinatário de email nesta ocorrência. Confira os vínculos e as regras de envio.'));
@@ -58,7 +70,7 @@ export function startRollcallPanel({api,el,field,action,notice,active,showPanel,
  }
  function updateBanner(data,stale=false){
   const pending=(data?.issues||[]).filter(i=>i.status==='open').sort((a,b)=>Number(a.within_grace)-Number(b.within_grace)||a.notify_after.localeCompare(b.notify_after)),late=pending.filter(i=>!i.within_grace),first=pending[0];
-  banner.update({count:pending.length,stale,level:late.length?'urgent':'warning',title:stale?'Não foi possível atualizar as chamadas':pending.length?`${pending.length} chamada(s) precisam ser concluídas`:'Todas as chamadas monitoradas foram concluídas ou canceladas',
+  banner.update({count:pending.length,stale,level:late.length?'urgent':'warning',title:stale?'Não foi possível atualizar as chamadas':pending.length?`${pending.length} chamada(s) precisam ser concluídas`:'Não há chamadas pendentes; encerramentos sem lista ficam no histórico',
    detail:stale?'O último resultado pode estar desatualizado. Suas marcações foram preservadas; vamos tentar novamente.':`${late.length} com prazo vencido · ${pending.length-late.length} dentro do prazo. Conclua as marcações de todos os alunos e salve.`,
    items:pending.slice(0,2).map(i=>`${i.label} · ${units[i.unit]} · ${i.day.split('-').reverse().join('/')} · ${i.marked}/${i.expected} marcações · ${i.within_grace?'Dentro do prazo':'Prazo vencido'}`),
    primary:stale?'Tentar atualizar':first?(first.can_write===false?'Consultar pendência':'Concluir chamada'):null,open:stale?()=>refresh(true):first?()=>openCall(first):null,secondary:pending.length?'Ver todas as chamadas':null,openAll:()=>showPanel('rollcall-area')});
@@ -68,6 +80,7 @@ export function startRollcallPanel({api,el,field,action,notice,active,showPanel,
    if(!area?.isConnected){area=el('section',undefined,{id:'rollcall-area'});area.append(el('h2','Chamadas pendentes'),el('p','Acompanhe aulas sem chamada ou com alunos ainda sem marcação. Abra a chamada, revise e salve. Se a aula não ocorreu, registre o cancelamento com motivo dentro da chamada.'));content=el('div');area.append(content);document.getElementById('team-area').before(area)}
    // The notice still refreshes while settings are being edited.
    if(settingsForm?.isConnected&&(snapshot(settingsForm)!==settingsBaseline||settingsForm.contains(document.activeElement))){checked();return;}
+   if([...content.querySelectorAll('.rollcall-closure-form')].some(f=>f.elements.reason.value.trim()||f.elements.held.checked)){checked();return;}
    const key=JSON.stringify(data);if(key!==rendered){render(data);rendered=key}checked();
   },onError:()=>updateBanner(latest,true),onLogout:()=>{area?.remove();banner.remove();area=content=settingsForm=null;settingsBaseline=rendered='';latest=null}});
  function checked(){const label=document.getElementById('rollcall-last-checked');if(label)label.textContent='Última consulta concluída às '+new Date().toLocaleTimeString('pt-BR',{timeZone:'America/Sao_Paulo',hour:'2-digit',minute:'2-digit',second:'2-digit'})+' (Brasília).'}

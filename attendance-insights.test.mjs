@@ -29,6 +29,46 @@ async function fixture(t,options={}){
  const care=async(role,unit='amavale')=>{const email=role+'-'+unit+'@example.test',p={name:'Profissional Fictício',email,role,phone:'24999999999',rg:'TESTE',cpf:'52998224725',council_number:'TESTE',council_region:'RJ',review_until:'2099-01-01',status:'pending',version:0,units:[unit]};let user=await store.saveProfessional(admin.user_id,null,p);for(const kind of ['photo','council'])await store.addProfessionalDocument(admin.user_id,user.user_id,{id:randomUUID(),kind,object_path:'fake/'+randomUUID(),mime:'image/png',size:20,original_name:'fake'});user=await store.professional(admin.user_id,user.user_id);return store.saveProfessional(admin.user_id,user.user_id,{...p,status:'verified',checked:true,version:user.version})};
  return {get store(){return store},transport,env,dir,admin,sec,guardian,teacher,otherTeacher,group,other,pupils,dates,lesson,mail,login,request,care,data,reopen(){store.close();store=createSqliteStore(env,{transport})}};
 }
+
+async function closureFixture(t){
+ t.mock.timers.enable({apis:['Date'],now:+new Date('2026-12-04T12:00:00-03:00')});
+ const f=await fixture(t),db=new DatabaseSync(path.join(f.dir,'portal.sqlite'));
+ db.prepare("UPDATE attendance_monitor_settings SET value='2026-12-03'").run();
+ db.prepare("UPDATE class_groups SET created_day='2026-12-03'").run();
+ const issue=(await f.store.rollcallIssues(f.admin.user_id)).find(i=>i.group_id===f.group.id&&i.day==='2026-12-03');
+ db.close();return {...f,base:f,issue,p:{held:true,reason:'Aula realizada; lista de participantes não foi recuperada pela administração.',expected_updated_at:issue.updated_at}};
+}
+
+test('Encerramento sem lista: autoria, repetição e reinício preservam frequência e param apenas a cobrança encerrada',async t=>{
+ const f=await closureFixture(t),db=new DatabaseSync(path.join(f.dir,'portal.sqlite'));
+ const durable=()=>JSON.stringify(['attendance','attendance_changes','classes','class_students','class_photos','students','student_graduation'].map(table=>db.prepare('SELECT * FROM '+table).all())),before=durable();
+ const result=await f.base.store.closeRollcallWithoutRoster(f.admin.user_id,f.issue.id,f.p);assert.equal(result.repeated,false);assert.equal(result.closure.closed_by,f.admin.user_id);
+ assert.equal((await f.base.store.closeRollcallWithoutRoster(f.admin.user_id,f.issue.id,f.p)).repeated,true);
+ f.base.reopen();const after=await f.base.store.rollcallIssues(f.admin.user_id),closed=after.find(i=>i.id===f.issue.id);
+ assert.equal(closed.status,'closed_without_roster');assert.equal(closed.marked,0);assert.equal(closed.class_id,null);assert.equal(closed.closure.reason,f.p.reason);assert.equal(durable(),before);
+ assert.equal(db.prepare("SELECT count(*) n FROM audit WHERE action=?").get('rollcall.closed_without_roster:'+f.issue.id).n,1);
+ assert.equal(db.prepare("SELECT count(*) n FROM rollcall_notices WHERE issue_id=? AND status IN ('pending','retry','sending')").get(f.issue.id).n,0);
+ assert.ok(!f.base.store.rollcallWhatsappTargets().some(r=>r.issue_id===f.issue.id));assert.ok(after.some(i=>i.id!==f.issue.id&&i.status==='open'));
+ // Recovery of the real list reopens even after the normal 30-day reconciliation window.
+ t.mock.timers.tick(40*86400000);const c=await f.base.store.createClass(f.admin.user_id,{group_id:f.group.id,day:f.issue.day});
+ assert.equal((await f.base.store.rollcallIssues(f.admin.user_id)).find(i=>i.id===f.issue.id).status,'open');
+ await f.base.store.markAttendance(f.admin.user_id,c.id,f.pupils.slice(0,2).map(s=>({id:s.id,status:'present',version:0})));
+ assert.equal((await f.base.store.rollcallIssues(f.admin.user_id)).find(i=>i.id===f.issue.id).status,'resolved');assert.equal(db.prepare('SELECT count(*) n FROM rollcall_closures').get().n,1);db.close();
+});
+
+test('Encerramento sem lista: API exige administrador, motivo, confirmação e versão atual; chamada existente não pode ser dispensada',async t=>{
+ const f=await closureFixture(t),route='/rollcall-issues/'+f.issue.id+'/close-without-roster';
+ for(const m of [f.teacher,f.sec,f.guardian])assert.equal((await f.request(await f.login(m.email),route,'POST',f.p)).status,403);
+ const token=await f.login(f.admin.email);
+ for(const data of [{...f.p,held:false},{...f.p,reason:'curto'}])assert.equal((await f.request(token,route,'POST',data)).status,400);
+ assert.equal((await f.request(token,route,'POST',{...f.p,expected_updated_at:'stale'})).status,409);
+ const c=await f.store.createClass(f.admin.user_id,{group_id:f.group.id,day:f.issue.day});
+ assert.equal((await f.request(token,route,'POST',f.p)).status,409);
+ assert.equal((await f.store.attendance(f.admin.user_id,c.id)).students.filter(s=>s.status!=='unmarked').length,0);
+ const other=(await f.store.rollcallIssues(f.admin.user_id)).find(i=>i.group_id===f.other.id&&i.day===f.issue.day),otherRoute='/rollcall-issues/'+other.id+'/close-without-roster',data={...f.p,expected_updated_at:other.updated_at};
+ assert.equal((await f.request(token,otherRoute,'POST',data)).status,200);assert.equal((await f.request(token,otherRoute,'POST',data)).status,200);
+ assert.equal((await f.request(token,otherRoute,'POST',{...data,reason:'Outro motivo não corresponde ao registro existente.'})).status,409);
+});
 test('WhatsApp de chamada inclui monitor ativo do núcleo com conta da equipe, sem duplicar professor nem ampliar acesso',async t=>{
  const f=await fixture(t),clock=new Date(localDay()+'T19:30:00-03:00');
  const data={name:'Monitor Fictício',email:f.otherTeacher.email,phone:'24999999999',notes:'',active:true,version:0,units:['amavale']};

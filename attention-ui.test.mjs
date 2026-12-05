@@ -27,6 +27,19 @@ test('Logout descarta resposta atrasada, limpa avisos e para o temporizador',asy
  const u=setup(t);let resolve;u.w.api=()=>new Promise(r=>resolve=r);await u.start();u.w.user=null;await u.event('portal:logout');resolve({issues:[issue],settings});await settle();assert.equal(u.w.document.getElementById('rollcall-banner'),null);assert.equal(u.timers.size,0);
 });
 test('Perfis sem permissão não solicitam pendências de chamada',async t=>{const u=setup(t,'guardian');await u.start();assert.equal(u.w.calls,0);assert.equal(u.timers.size,0)});
+
+test('Encerramento sem lista: formulário administrativo preserva motivo durante polling e mostra exceção sem presenças fictícias',async t=>{
+ const u=setup(t);Object.assign(u.w.data.issues[0],{class_id:null,marked:0,can_close_without_roster:true,updated_at:'current'});
+ let sent;u.w.api=async(url,o)=>{if(o){sent={url,...o};Object.assign(u.w.data.issues[0],{status:'closed_without_roster',can_close_without_roster:false,closure:{reason:o.data.reason,closed_at:'2026-12-04T15:00:00Z'}});return {message:'Encerrada sem lista'}}return u.w.data};await u.start();
+ const d=u.w.document,form=d.querySelector('.rollcall-closure-form');assert.ok(form);form.elements.reason.value='Aula realizada, mas a lista não foi recuperada.';form.elements.held.checked=true;
+ await u.tick();assert.equal(d.querySelector('.rollcall-closure-form'),form);assert.equal(form.elements.reason.value,'Aula realizada, mas a lista não foi recuperada.');
+ form.dispatchEvent(new u.w.Event('submit',{bubbles:true,cancelable:true}));await settle();assert.equal(sent.url,'/rollcall-issues/a/close-without-roster');assert.equal(sent.data.held,true);assert.equal(sent.data.expected_updated_at,'current');assert.equal(d.getElementById('rollcall-banner').hidden,true);
+ const filter=d.querySelector('[name=status]');filter.value='closed_without_roster';filter.dispatchEvent(new u.w.Event('change'));assert.match(d.getElementById('rollcall-area').textContent,/Frequência individual não informada/);assert.match(d.getElementById('rollcall-area').textContent,/Aula realizada, mas a lista não foi recuperada/);
+});
+
+for(const role of ['teacher','secretary'])test('Encerramento sem lista não oferece formulário para '+role,async t=>{
+ const u=setup(t,role);u.w.data.settings.can_edit=false;Object.assign(u.w.data.issues[0],{class_id:null,marked:0,can_close_without_roster:false});await u.start();assert.equal(u.w.document.querySelector('.rollcall-closure-form'),null);
+});
 test('Aba oculta pausa consultas; retorno atualiza e chamadas simultâneas são agrupadas',async t=>{
  const u=setup(t);await u.start();Object.defineProperty(u.w.document,'visibilityState',{value:'hidden',configurable:true});const before=u.w.calls;await u.tick();assert.equal(u.w.calls,before);
  Object.defineProperty(u.w.document,'visibilityState',{value:'visible',configurable:true});u.w.data.issues=[];await u.event('visibilitychange');assert.equal(u.w.document.getElementById('rollcall-banner').hidden,true);

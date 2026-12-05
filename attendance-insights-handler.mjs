@@ -32,5 +32,7 @@ export async function handleAttendanceInsights({req,route,method,url,store,actor
   return json({alert:await store.attendanceAlert(actor,match[1]),message:'Acompanhamento registrado. Nenhuma mensagem foi enviada à família.'});
  }
  if(route==='/rollcall-issues'&&method==='GET')return json({issues:await store.rollcallIssues(actor,p),settings:await store.rollcallSettings(actor)});
+ const closure=route.match(/^\/rollcall-issues\/([a-f0-9-]{36})\/close-without-roster$/i);
+ if(closure&&method==='POST')return json({...await store.closeRollcallWithoutRoster(actor,closure[1],await body()),message:'Pendência encerrada administrativamente sem lista. Nenhuma presença ou falta foi criada.'});
  if(route==='/rollcall-settings'&&method==='POST')return json({settings:await store.saveRollcallSettings(actor,await body()),message:'Regras dos lembretes de chamada salvas.'});
 }
