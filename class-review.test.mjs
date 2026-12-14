@@ -24,6 +24,33 @@ async function fixture(t){
  return {store,db,env,admin,sec,elsewhere,teacher,guardian,c,day,upload,approve,complete,payload,request,mailFactory};
 }
 
+test('exceção administrativa sem foto exige chamada passada completa, motivo e confirmações e reabre com evidência',async t=>{
+ const f=await fixture(t);
+ const exception=()=>f.payload({decision:'closed_without_photo',photo_checked:false,missing_photo_confirmed:true,note:'A gestão confirmou que não há foto disponível para esta aula.'});
+ const back=new Date(Date.parse(f.day+'T12:00:00Z')-86400000).toISOString().slice(0,10);
+ const save=(p,actor=f.admin)=>f.store.saveClassReview(actor,f.c.id,p);
+ f.db.prepare('UPDATE classes SET day=? WHERE id=?').run(back,f.c.id);
+ await assert.rejects(save(await exception()),{status:400});
+ f.db.prepare('UPDATE classes SET day=? WHERE id=?').run(f.day,f.c.id);
+ await f.store.markAttendance(f.admin,f.c.id,[{id:'UND1_000001',status:'present',version:0}]);
+ await assert.rejects(save(await exception()),{status:400});
+ f.db.prepare('UPDATE classes SET day=? WHERE id=?').run(back,f.c.id);
+ const p=await exception();
+ for(const actor of [f.sec,f.teacher,f.guardian])await assert.rejects(save(p,actor),{status:403});
+ for(const update of [{photo_checked:true},{summary_checked:false},{attendance_checked:false},{missing_photo_confirmed:false},{note:'breve'}])await assert.rejects(save({...p,...update}),{status:400});
+ await assert.rejects(save(await f.payload()),{status:400});
+ const {task}=await save(p);
+ assert.equal(task.status,'closed_without_photo');assert.equal(task.summary.photo_id,null);
+ assert.equal(task.summary.counts.present,1);assert.equal(task.summary.photo_status,'empty');
+ assert.equal(task.history.length,1);assert.ok((await save(p)).repeated);
+ const {summary}=await f.store.classReviewQueue(f.admin);
+ assert.equal(summary.closed_without_photo,1);assert.equal(summary.pending,0);assert.equal(summary.completed,0);
+ await assert.rejects(save(await exception()),{status:409});
+ await f.upload();
+ assert.equal((await f.store.classReviewTask(f.admin,f.c.id)).status,'changed');
+ assert.equal((await f.store.classReviewQueue(f.admin)).summary.pending,1);
+ await assert.rejects(save(await exception()),{status:400});
+});
 test('Conferência: tarefa automática preserva foto aprovada, exige chamada completa e três confirmações',async t=>{
  const f=await fixture(t);let q=(await f.store.classReviewQueue(f.sec)).tasks[0];assert.equal(q.status,'waiting');assert.equal(q.summary.counts.unmarked,1);
  await f.upload();await f.approve();await assert.rejects(f.store.saveClassReview(f.sec,f.c.id,await f.payload()),{status:400});assert.equal((await f.store.classEvidence(f.admin,f.c.id)).check.status,'approved');

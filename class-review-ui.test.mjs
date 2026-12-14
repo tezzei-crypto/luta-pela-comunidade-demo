@@ -4,7 +4,7 @@ const tick=()=>new Promise(r=>setTimeout(r,25));
 function fixture(t,{role='secretary',missing=false}={}){
  const dom=new JSDOM('<main><div id="workspace-nav-shell"></div><div id="workspace"><section id="team-area"></section></div><div id="notice"></div><select id="class-unit"><option value="amavale">Amavale</option></select></main>',{url:'https://example.test/administracao/',runScripts:'outside-only'}),w=dom.window,ctx=dom.getInternalVMContext(),calls=[],errors=[],model={fail:false};t.after(()=>{w.close();assert.deepEqual(errors,[])});dom.virtualConsole.on('jsdomError',e=>errors.push(e.message));w.HTMLElement.prototype.scrollIntoView=function(){};w.URL.createObjectURL=()=> 'blob:fixture';w.URL.revokeObjectURL=()=>{};
  const data={lesson:{id:'synthetic-class',label:'Turma Fictícia',day:'2026-10-13',time:'15:00',unit:'amavale',cancelled:false},version:0,fingerprint:'synthetic-fingerprint',status:missing?'waiting':'ready',reasons:missing?['Completar 1 marcação(ões) da chamada']:[],summary:{held:true,counts:{roster:1,present:missing?0:1,absent:0,justified:0,unmarked:missing?1:0,visitors:1,total_present:missing?1:2}},students:[{id:'UND1_000001',name:'Aluna Fictícia',status:missing?'unmarked':'present'}],visitors:[{id:'visitor',name:'Visitante Fictício',present:1}],history:[],last_review:null};
- const clone=x=>JSON.parse(JSON.stringify(x));w.api=async(url,o)=>{calls.push({url,...o});if(o&&model.fail)throw Error('Sem conexão; os dados continuam no formulário.');if(url.startsWith('/class-reviews?'))return {tasks:[clone(data)],summary:{pending:['closed_without_roster','completed'].includes(data.status)?0:1,closed_without_roster:data.status==='closed_without_roster'?1:0,completed:data.status==='completed'?1:0,cancelled:0},notifications:{configured:true,recipients:['sec@example.test']}};if(url==='/class-reviews/synthetic-class'){if(o){data.status=o.data.decision==='completed'?'completed':'needs_changes';data.version++;data.last_review={reviewed_by:'Secretaria Fictícia',reviewed_at:new Date().toISOString(),note:o.data.note};return {task:clone(data)}}return clone(data)};if(url.endsWith('/photos'))return {lesson:data.lesson,check:{status:'approved',version:2,attendance_fingerprint:'fixture'},can_review:true,photos:[{id:'photo',caption:'Foto fictícia',created_at:new Date().toISOString()}],history:[]};if(url.endsWith('/photos/photo'))return new w.Blob(['fixture']);throw Error('Unknown '+url)};
+ const clone=x=>JSON.parse(JSON.stringify(x));w.api=async(url,o)=>{calls.push({url,...o});if(o&&model.fail)throw Error('Sem conexão; os dados continuam no formulário.');if(url.startsWith('/class-reviews?'))return {tasks:[clone(data)],summary:{pending:['closed_without_roster','closed_without_photo','completed'].includes(data.status)?0:1,closed_without_photo:data.status==='closed_without_photo'?1:0,closed_without_roster:data.status==='closed_without_roster'?1:0,completed:data.status==='completed'?1:0,cancelled:0},notifications:{configured:true,recipients:['sec@example.test']}};if(url==='/class-reviews/synthetic-class'){if(o){data.status=o.data.decision;data.version++;data.last_review={reviewed_by:'Secretaria Fictícia',reviewed_at:new Date().toISOString(),note:o.data.note};return {task:clone(data)}}return clone(data)};if(url.endsWith('/photos'))return {lesson:data.lesson,check:{status:'approved',version:2,attendance_fingerprint:'fixture'},can_review:true,photos:data.summary.photo_id===null?[]:[{id:'photo',caption:'Foto fictícia',created_at:new Date().toISOString()}],history:[]};if(url.endsWith('/photos/photo'))return new w.Blob(['fixture']);throw Error('Unknown '+url)};
  vm.runInContext(`const $=id=>document.getElementById(id);let me={role:${JSON.stringify(role)},user_id:'secretary'};const phoneLinksReady=Promise.resolve({attachPhoneField(){}});const notice=(text)=>document.getElementById('notice').textContent=text;const classUnits={amavale:'Amavale'};const attendanceNames={present:'Presente',absent:'Faltou',justified:'Justificada',unmarked:'Não marcado'};const scopeUnitNames=()=>classUnits;const todayBR=()=> '2026-10-13';const showPanel=id=>document.body.dataset.panel=id;const loadAttendanceGroups=async()=>{};const classDetail=async()=>{};`,ctx);
  const p=source('portal.js');vm.runInContext(p.slice(p.indexOf('function el('),p.indexOf('function notice(')),ctx);vm.runInContext('let fieldSequence=0;'+p.slice(p.indexOf('function field('),p.indexOf('async function detail(')),ctx);vm.runInContext(source('action.js')+'\nconst action=createPortalAction({notice,el});',ctx);vm.runInContext(source('class-evidence.js').replace('export async','async'),ctx);w.fixtureEvidence=vm.runInContext('mountClassEvidence',ctx);vm.runInContext(source('class-review.js').replace("await import('./class-evidence.js')",'({mountClassEvidence:fixtureEvidence})'),ctx);
  return {w,d:w.document,calls,data,model,run:s=>vm.runInContext(s,ctx),async start(){w.document.dispatchEvent(new w.Event('portal:loaded'));await tick()}};
@@ -44,4 +44,25 @@ test('Conferências encerradas sem lista ficam no histórico e não oferecem apr
  await f.run("openClassReview('synthetic-class')");
  assert.equal(f.d.querySelector('.class-review-form'),null);
  assert.match(f.d.querySelector('#review-detail').textContent,/sem atribuição de presença ou falta/);
+});
+
+test('exceção sem foto na tela é exclusiva da administração e mantém a distinção do histórico',async t=>{
+ for(const role of ['admin','secretary']){
+  const f=fixture(t,{role});f.data.lesson.day='2026-10-10';f.data.summary.photo_id=null;f.data.status='waiting';f.data.reasons=['Aguardar foto do professor'];
+  await f.start();await f.run("openClassReview('synthetic-class')");
+  const form=f.d.querySelector('.class-review-form'),e=form.elements;
+  if(role==='secretary'){assert.equal(e.missing_photo_confirmed,undefined);continue}
+  e.decision.value='closed_without_photo';e.decision.dispatchEvent(new f.w.Event('change'));
+  assert.equal(e.photo_checked.required,false);assert.equal(e.photo_checked.parentElement.hidden,true);
+  assert.equal(e.note.minLength,20);assert.equal(form.checkValidity(),false);
+  e.missing_photo_confirmed.checked=e.attendance_checked.checked=e.summary_checked.checked=true;
+  e.note.value='Gestão confirmou que não existe foto disponível.';assert.equal(form.checkValidity(),true);
+  form.dispatchEvent(new f.w.Event('submit',{bubbles:true,cancelable:true}));await tick();
+  const post=f.calls.find(c=>c.method==='POST');
+  assert.equal(post.data.photo_checked,false);assert.equal(post.data.missing_photo_confirmed,true);
+  assert.equal(f.d.querySelector('#class-review-banner').hidden,true);
+  assert.equal(f.d.querySelector('#review-list button'),null);
+  assert.match(f.d.querySelector('#review-detail').textContent,/sem aprovação de foto/);
+  assert.match(f.d.querySelector('#review-overview').textContent,/1 encerrada/);
+ }
 });
