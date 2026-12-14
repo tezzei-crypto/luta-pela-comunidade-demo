@@ -7,7 +7,10 @@ function tableOf(headings,rows){const wrap=el('div',undefined,{class:'scroll'}),
 function card(label,value,note){const c=el('div',undefined,{class:'card'});c.append(el('p',label),el('strong',String(value)),el('small',note));return c}
 async function dashboard(){
  const d=await api('/dashboard?days='+$('dashboard-days').value);$('dashboard-cards').replaceChildren(
-  card('Alunos aprovados',d.approved,'Situação atual'),card('Inscrições pendentes',d.registrations.pending,'Aguardando análise'),card('Complementações',d.registrations.needs_info,'Aguardando informações'),card('Fichas a completar',d.incomplete,'Medidas ou uniformes ausentes'));
+  card('Alunos aprovados',d.approved,'Situação atual'),
+  card('Inscrições pendentes',d.registrations.pending,'Aguardando análise'),
+  card('Complementações',d.registrations.needs_info,'Aguardando informações'),
+  card('Medidas e uniformes pendentes',d.incomplete,'Alunos sem peso, altura ou algum tamanho de uniforme. Esses dados são opcionais.'));
  $('dashboard-state').textContent='Atualizado em '+new Date(d.generated_at).toLocaleString('pt-BR')+'. '+(!d.intake_enabled?'A recepção de inscrições neste painel ainda não foi ativada. ':'')+(!d.registry_active?'A lista de aprovação do agendamento ainda usa a configuração anterior.':'Aprovações integradas ao agendamento.');
  const traffic=$('traffic-summary');traffic.replaceChildren();
  if(me.role==='admin'){
