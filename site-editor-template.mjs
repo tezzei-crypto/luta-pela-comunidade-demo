@@ -7,7 +7,8 @@ import {fail} from './portal-domain.mjs';
 
 export const publicRoot=path.join(path.dirname(fileURLToPath(import.meta.url)),'dist');
 export const editorPages=Object.freeze([
- ['/', 'Página inicial'],['/inscricao/','Inscrição de alunos'],['/patrocinar/','Patrocínio'],
+ ['/', 'Página inicial'],['/noticias/','Notícias'],['/noticias/amavale-estadual-jiu-jitsu/','Notícia · Amavale no Estadual'],
+ ['/inscricao/','Inscrição de alunos'],['/patrocinar/','Patrocínio'],
  ['/agendamento/','Agendamento'],['/treinamento/','Treinamento'],['/transparencia/','Transparência'],
  ['/contato/','Contato da secretaria'],['/unidades/amavale/','Núcleo Amavale'],
  ['/unidades/valparaiso/','Núcleo Valparaíso'],['/unidades/vale-do-carangola/','Núcleo Vale do Carangola']
