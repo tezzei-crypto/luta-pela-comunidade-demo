@@ -43,6 +43,59 @@ test('quarto grau libera sugestão de exame; nova faixa exige confirmação e re
  f.reopen();assert.equal((await f.store.studentProgression(f.admin.user_id,f.id)).profile.belt,'Cinza e branca');
 });
 
+test('crédito administrativo vale para o grau sem simular aula, presença ou promoção',async t=>{
+ const f=await setup(t),actor=f.admin.user_id;
+ await f.initial();
+ for(let i=1;i<=47;i++)f.lesson(-i);
+ const grant={unit:'amavale',day:f.date(0),expected:2,reason:'Atividade administrativa fictícia'};
+ const apply=()=>f.store.grantGraduationCredits(actor,[grant]);
+ const before=await f.store.studentProgression(actor,f.id);
+ const revision=await f.store.systemRevision(actor);
+ assert.equal((await apply())[0].created,2);
+ assert.notEqual((await f.store.systemRevision(actor)).revision,revision.revision);
+ assert.equal((await apply())[0].created,0);
+ f.reopen();
+ const r=await f.store.studentProgression(f.guardian.user_id,f.id);
+ assert.equal(r.degree_ready,true);assert.equal(r.remaining_for_degree,0);
+ assert.equal(r.cycle.present,47);assert.equal(r.cycle.credits,1);assert.equal(r.profile.degrees,0);
+ assert.deepEqual(r.attendance,before.attendance);assert.equal(r.totals.frequency,before.totals.frequency);
+ assert.equal(r.credits[0].status,'effective');
+ const unassigned=await f.store.studentProgression(actor,'UND1_000002');
+ assert.equal(unassigned.totals.credits,1);assert.equal(unassigned.cycle.credits,0);assert.equal(unassigned.degree_ready,false);
+ await assert.rejects(f.award(1,{date:f.date(-1)}),{status:409});
+ const after=await f.award();
+ assert.equal(after.cycle.credits,0);assert.equal(after.totals.credits,1);
+ const evidence=JSON.parse(f.db.prepare("SELECT evidence_json FROM graduation_history WHERE action='degree'").get().evidence_json);
+ assert.equal(evidence.presences.length,47);assert.equal(evidence.credits.length,1);
+});
+
+test('agendamento respeita Brasília, autorização, núcleo, integrantes originais e erro atômico',async t=>{
+ const f=await setup(t),actor=f.admin.user_id;
+ await f.initial();
+ const g={unit:'amavale',day:f.date(1),expected:2,reason:'Recesso fictício'};
+ const apply=(...grants)=>f.store.grantGraduationCredits(actor,grants);
+ for(const who of [f.teacher.user_id,f.guardian.user_id])await assert.rejects(f.store.grantGraduationCredits(who,[g]),{status:403});
+ for(const change of [{day:f.date(2)},{unit:'outra'},{reason:''},{expected:3}]){
+  await assert.rejects(apply(g,{...g,...change}));
+  assert.equal(f.db.prepare('SELECT count(*) n FROM graduation_credits').get().n,0);
+ }
+ await f.store.import(actor,[{id:'UND2_000003',name:'Outro Núcleo',birth_date:'2014-01-01',status:'approved',version:0}]);
+ await apply(g);await assert.rejects(apply({...g,reason:'Outro motivo'}),{status:409});
+ const r=await f.store.studentProgression(actor,f.id);
+ assert.equal(r.credits[0].status,'scheduled');assert.equal(r.totals.credits,0);assert.equal(r.cycle.credits,0);
+ assert.equal((await f.store.studentProgression(actor,'UND2_000003')).credits.length,0);
+ await f.store.import(actor,[{id:'UND1_000003',name:'Matrícula posterior',birth_date:'2014-01-01',status:'approved',version:0}]);
+ await assert.rejects(apply({...g,expected:3}),{status:409});
+ t.mock.timers.enable({apis:['Date'],now:Date.parse(g.day+'T02:59:59Z')});
+ assert.equal((await f.store.studentProgression(actor,f.id)).cycle.credits,0);
+ t.mock.timers.tick(1000);
+ assert.equal((await f.store.studentProgression(actor,f.id)).cycle.credits,1);
+ f.lesson(0);
+ const sameDay=await f.store.studentProgression(actor,f.id);
+ assert.equal(sameDay.cycle.present,1);assert.equal(sameDay.cycle.credits,0);
+ assert.equal(sameDay.credits[0].status,'already_present');
+});
+
 test('correção de chamada revoga sugestão; política configurável protege versões e não altera graus',async t=>{
  const f=await setup(t);await f.initial();const a=f.lesson(-2);await f.store.saveGraduationPolicy(f.admin.user_id,{version:1,lessons_per_degree:1,reason:'Teste de regra configurável'});
  assert.equal((await f.store.studentProgression(f.admin.user_id,f.id)).degree_ready,true);

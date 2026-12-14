@@ -1,5 +1,6 @@
 import {fail} from './portal-domain.mjs';
 import {localDay} from './professional-tools.mjs';
+import {ADMIN_UNITS,studentUnit} from './unit-scope.mjs';
 
 export const BELTS = ['Branca','Cinza e branca','Cinza','Cinza e preta','Amarela e branca','Amarela','Amarela e preta','Laranja e branca','Laranja','Laranja e preta','Verde e branca','Verde','Verde e preta','Azul','Roxa','Marrom','Preta'];
 const cleanReason = p => {
@@ -13,6 +14,11 @@ export function studentProgression({db,get,all,run,tx,requireRole,audit,official
     INSERT OR IGNORE INTO graduation_policy VALUES(1,48,1);
     CREATE TABLE IF NOT EXISTS student_graduation(student_id TEXT PRIMARY KEY REFERENCES students(id),belt TEXT NOT NULL,degrees INTEGER NOT NULL CHECK(degrees BETWEEN 0 AND 4),last_graduation_date TEXT NOT NULL,version INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS graduation_history(id INTEGER PRIMARY KEY,student_id TEXT REFERENCES students(id),action TEXT NOT NULL,actor TEXT NOT NULL REFERENCES members(user_id),recorded_at TEXT NOT NULL,reason TEXT NOT NULL,before_json TEXT NOT NULL,after_json TEXT NOT NULL,evidence_json TEXT NOT NULL);`);
+  // One dated administrative credit per pupil, independent of attendance and class delivery.
+  db.exec(`CREATE TABLE IF NOT EXISTS graduation_credits(
+    student_id TEXT NOT NULL REFERENCES students(id),day TEXT NOT NULL,unit TEXT NOT NULL,
+    reason TEXT NOT NULL,actor TEXT NOT NULL REFERENCES members(user_id),recorded_at TEXT NOT NULL,
+    PRIMARY KEY(student_id,day))`);
   const policy = () => get('SELECT lessons_per_degree,version FROM graduation_policy WHERE id=1');
   const profile = id => get('SELECT belt,degrees,last_graduation_date,version FROM student_graduation WHERE student_id=?',id) || {belt:'',degrees:0,last_graduation_date:'',version:0};
   function access(actor,id,write=false) {
@@ -38,10 +44,19 @@ export function studentProgression({db,get,all,run,tx,requireRole,audit,official
     const denominator=totals.present+totals.absent+totals.justified;
     return {...totals,frequency:denominator?Math.round(totals.present/denominator*1000)/10:null};
   }
+  function creditsFor(id,until,list) {
+    const attended=new Set(list.filter(r=>!r.cancelled&&r.status==='present').map(r=>r.day));
+    return all('SELECT day,reason FROM graduation_credits WHERE student_id=? ORDER BY day DESC',id)
+      .map(r=>({...r,status:r.day>until?'scheduled':r.day<officialStart()?'outside_period':attended.has(r.day)?'already_present':'effective'}));
+  }
   function snapshot(id,until=localDay()) {
     const p=profile(id),rule=policy(),list=rows(id,until),cycle=p.version?list.filter(r=>r.day>p.last_graduation_date):[];
-    const current=count(cycle),remaining=p.version?Math.max(0,rule.lessons_per_degree-current.present):null;
-    return {absence_balance:{from_date:absenceStart(),total:count(list.filter(r=>r.day>=absenceStart())).absent},official_start_date:officialStart(),profile:p,policy:rule,totals:count(list),cycle:current,remaining_for_degree:p.degrees>=4?0:remaining,
+    const credits=creditsFor(id,until,list),effective=credits.filter(c=>c.status==='effective');
+    const current=count(cycle),totals=count(list);
+    totals.credits=effective.length;
+    current.credits=p.version?effective.filter(c=>c.day>p.last_graduation_date).length:0;
+    const remaining=p.version?Math.max(0,rule.lessons_per_degree-current.present-current.credits):null;
+    return {absence_balance:{from_date:absenceStart(),total:count(list.filter(r=>r.day>=absenceStart())).absent},official_start_date:officialStart(),profile:p,policy:rule,totals,credits,cycle:current,remaining_for_degree:p.degrees>=4?0:remaining,
       remaining_for_exam:p.version?(p.degrees>=4?0:Math.max(0,3-p.degrees)*rule.lessons_per_degree+remaining):null,
       degree_ready:!!p.version&&p.degrees<4&&remaining===0,exam_ready:!!p.version&&p.degrees===4,
       attendance:list.slice(0,200).map(r=>({...r,testing:r.day<officialStart()})),attendance_count:list.length,
@@ -56,6 +71,30 @@ export function studentProgression({db,get,all,run,tx,requireRole,audit,official
   }
   function version(p,old) {if(!Number.isSafeInteger(p.version)||p.version!==old.version)fail('A graduação foi alterada. Reabra a ficha antes de salvar.',409);}
   return {
+    // Internal administration only. Freeze the cohort now, including students without a group.
+    // Replaying a grant must never silently add later enrollments.
+    async grantGraduationCredits(actor,grants) {return tx(()=>{
+      requireRole(actor,['admin']);
+      if(!Array.isArray(grants)||!grants.length||grants.length>ADMIN_UNITS.length)fail('Lote de créditos inválido.');
+      const today=localDay(),tomorrow=new Date(Date.parse(today+'T12:00:00Z')+86400000).toISOString().slice(0,10);
+      const stamp=new Date().toISOString(),students=all("SELECT id FROM students WHERE status='approved' ORDER BY id");
+      return grants.map(g=>{
+        keys(g,['unit','day','reason','expected']);
+        if(!ADMIN_UNITS.includes(g.unit)||![today,tomorrow].includes(g.day)||g.day<officialStart())fail('Confira o núcleo e a data do crédito.');
+        const reason=cleanReason(g),rows=students.filter(s=>studentUnit(s.id)===g.unit);
+        if(!rows.length||rows.length!==g.expected)fail('Confira o total de alunos ativos do núcleo.',409);
+        const existing=all('SELECT student_id,reason FROM graduation_credits WHERE unit=? AND day=? ORDER BY student_id',g.unit,g.day);
+        if(existing.length){
+          if(existing.length!==rows.length||existing.some((r,i)=>r.student_id!==rows[i].id||r.reason!==reason))fail('Já há créditos diferentes nessa data. Confira a lista original.',409);
+          return {unit:g.unit,day:g.day,created:0};
+        }
+        for(const {id} of rows){
+          run('INSERT INTO graduation_credits(student_id,day,unit,reason,actor,recorded_at) VALUES(?,?,?,?,?,?)',id,g.day,g.unit,reason,actor,stamp);
+          audit(actor,'graduation.credit:'+g.day,id);
+        }
+        return {unit:g.unit,day:g.day,created:rows.length};
+      });
+    })},
     async studentProgression(actor,id) {access(actor,id);return snapshot(id)},
     async saveStudentGraduation(actor,id,p) {return tx(()=>{
       const {student}=access(actor,id,true);keys(p,['belt','degrees','last_graduation_date','version','reason','checked']);
@@ -69,6 +108,7 @@ export function studentProgression({db,get,all,run,tx,requireRole,audit,official
       if(p.policy_version!==rule.version)fail('A regra de graduação mudou. Reabra a ficha.',409);
       if(!old.version||p.date<=old.last_graduation_date||p.checked!==true)fail('Confira a graduação e informe uma data posterior à última graduação.');
       const state=snapshot(id,p.date),evidence={policy:rule,presences:rows(id,p.date).filter(r=>r.day>=officialStart()&&!r.cancelled&&r.status==='present'&&r.day>old.last_graduation_date)};
+      evidence.credits=state.credits.filter(c=>c.status==='effective'&&c.day>old.last_graduation_date);
       if(p.action==='degree') {
         if(!state.degree_ready)fail('O aluno ainda não atingiu as presenças necessárias ou já possui quatro graus.',409);
         return persist(actor,id,{...old,degrees:old.degrees+1,last_graduation_date:p.date},old,'degree',cleanReason(p),evidence);

@@ -12,12 +12,20 @@ async function showStudentProgression(id,box){
  for(const [label,value]of [['Presenças',r.totals.present],[r.absence_balance?.from_date?'Faltas desde o reinício':'Faltas sem justificativa',r.absence_balance?.total??r.totals.absent],['Faltas justificadas',r.totals.justified],['Aulas sem chamada concluída',r.totals.unmarked],['Faixa atual',p.belt||'Não cadastrada'],['Graus confirmados',p.version?p.degrees+' de 4':'Não cadastrados']]){const card=el('div',undefined,{class:'info-box'});card.append(el('strong',String(value)),el('p',label));grid.append(card)}
  section.append(grid,el('p',r.official_start_date?'Contagem oficial a partir de '+dayLabel(r.official_start_date)+'. Aulas anteriores são testes e ficam fora dos totais e da graduação.':'Totais de todas as chamadas registradas até hoje. Aulas canceladas não contam como presença nem falta.',{class:'muted'}));
  if(r.absence_balance?.from_date)section.append(el('p','Saldo de faltas reiniciado em '+dayLabel(r.absence_balance.from_date)+'. Presenças e graduação preservadas. O histórico oficial mantém '+r.totals.absent+' faltas registradas; somente as aulas a partir do reinício contam no saldo atual.',{class:'form-success'}));
+ if(r.credits?.length){
+  const creditStatus={effective:'Válido para graduação',scheduled:'Agendado',already_present:'Presença já contabilizada na aula',outside_period:'Fora do período oficial'};
+  const list=el('ul');
+  for(const credit of r.credits)list.append(el('li',dayLabel(credit.day)+' · '+credit.reason+' · '+creditStatus[credit.status]));
+  section.append(el('h4','Créditos de presença para graduação'),el('p','Cada crédito válido equivale a uma presença para a graduação. A frequência das aulas permanece separada.'),list);
+ }
  if(p.version){
   section.append(el('p','Última graduação: '+dayLabel(p.last_graduation_date)),el('p',r.cycle.present+' presenças desde a última graduação · '+r.cycle.absent+' faltas históricas · '+r.cycle.justified+' justificadas.'));
+  const counted=r.cycle.present+(r.cycle.credits||0);
+  if(r.cycle.credits)section.append(el('p',r.cycle.present+' em aula + '+r.cycle.credits+' em créditos = '+counted+' para graduação neste ciclo.',{class:'form-success'}));
   if(r.exam_ready)section.append(el('strong','Quatro graus confirmados: apto para solicitar o exame de faixa.'));
   else {
-   section.append(el('p',r.degree_ready?'Meta atingida: próximo grau aguardando confirmação da equipe.':`Faltam ${r.remaining_for_degree} aulas com presença para o próximo grau.`));
-   section.append(el('progress',String(Math.min(r.cycle.present,r.policy.lessons_per_degree)),{value:Math.min(r.cycle.present,r.policy.lessons_per_degree),max:r.policy.lessons_per_degree,'aria-label':'Presenças para o próximo grau'}));
+   section.append(el('p',r.degree_ready?'Meta atingida: próximo grau aguardando confirmação da equipe.':r.remaining_for_degree===1?'Falta 1 presença para o próximo grau.':`Faltam ${r.remaining_for_degree} presenças para o próximo grau.`));
+   section.append(el('progress',String(Math.min(counted,r.policy.lessons_per_degree)),{value:Math.min(counted,r.policy.lessons_per_degree),max:r.policy.lessons_per_degree,'aria-label':'Presenças para o próximo grau'}));
    section.append(el('p',`Até o exame: pelo menos ${r.remaining_for_exam} novas aulas com presença e a confirmação dos ${4-p.degrees} graus restantes.`));
   }
   section.append(el('p',`Regra do projeto: ${r.policy.lessons_per_degree} presenças por grau; 4 graus confirmados para solicitar o exame. A equipe confirma a graduação. Ao registrar um grau, a contagem recomeça após a data escolhida.`,{class:'muted'}));

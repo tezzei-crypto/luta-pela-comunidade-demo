@@ -79,10 +79,17 @@ test('Encerramento sem lista preserva chamada vazia e confirmação de aula; mar
   const i=(await f.store.rollcallIssues(f.admin.user_id)).find(i=>i.id===f.issue.id);assert.equal(i.can_close_without_roster,true);
   await f.store.closeRollcallWithoutRoster(f.admin.user_id,i.id,{...f.p,expected_updated_at:i.updated_at});
   assert.equal((await f.store.rollcallIssues(f.admin.user_id)).find(i=>i.id===f.issue.id).status,'closed_without_roster');assert.equal(durable(),before);
+  const task=await f.store.classReviewTask(f.admin.user_id,c.id);
+  assert.equal(task.status,'closed_without_roster');
+  const queue=await f.store.classReviewQueue(f.admin.user_id);
+  assert.equal(queue.summary.closed_without_roster,1);
+  assert.equal(queue.summary.pending,queue.tasks.filter(t=>!['cancelled','closed_without_roster','completed'].includes(t.status)).length);
+  await assert.rejects(f.store.saveClassReview(f.admin.user_id,c.id,{id:randomUUID(),decision:'completed',note:'',version:task.version,fingerprint:task.fingerprint,photo_checked:true,attendance_checked:true,summary_checked:true}),{status:409});
   f.base.reopen();t.mock.timers.tick(40*86400000);
   assert.equal((await f.base.store.rollcallIssues(f.admin.user_id)).find(i=>i.id===f.issue.id).status,'closed_without_roster');
   await f.base.store.markAttendance(f.admin.user_id,c.id,[{id:f.pupils[0].id,status:'present',version:0}]);
   assert.equal((await f.base.store.rollcallIssues(f.admin.user_id)).find(i=>i.id===f.issue.id).status,'open');
+  assert.equal((await f.base.store.classReviewTask(f.admin.user_id,c.id)).status,'waiting');
   await f.base.store.markAttendance(f.admin.user_id,c.id,[{id:f.pupils[0].id,status:'unmarked',version:1}]);
   const reopened=(await f.base.store.rollcallIssues(f.admin.user_id)).find(i=>i.id===f.issue.id);assert.equal(reopened.status,'open');assert.equal(reopened.can_close_without_roster,false);
  }finally{db.close()}
