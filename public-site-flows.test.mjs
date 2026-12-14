@@ -21,7 +21,9 @@ test('Notícias: navegação pública, matéria, compartilhamento e arquivo de i
   assert.equal(doc.filter(n=>n.tagName==='h1').length,1);
   assert.match(html,/7º lugar geral/);
   assert.match(html,/professor Fernando/i);
-  assert.deepEqual(doc.filter(n=>attr(n,'class')==='news-art').map(n=>attr(n,'src')),['/noticias/amavale-estadual.jpg']);
+  const art=doc.filter(n=>attr(n,'class')==='news-art').map(n=>attr(n,'src'));
+  assert.ok(art.includes('/noticias/amavale-estadual.jpg'));
+  assert.equal(art.length,route===story?1:5);
   assert.doesNotMatch(html,/WhatsApp Image|codex-clipboard|data:image\/jpeg/);
   if(route===story){
    assert.match(html,/property="og:type" content="article"/);
@@ -29,6 +31,28 @@ test('Notícias: navegação pública, matéria, compartilhamento e arquivo de i
    assert.match(html,/href="\/unidades\/amavale\/"/);
   }
  }
+ const landing=await (await fetch(origin+'/noticias/')).text();
+ for(const [slug,expected] of [
+  ['vagas-vale-do-carangola',/Projeto Pequena Tribo/],
+  ['jiu-jitsu-valparaiso',/ainda vai confirmar os dias/],
+  ['ferias-e-volta-ao-tatame',/16 de dezembro de 2026 a 4 de janeiro de 2027/],
+  ['balanco-tatame-2026',/472 presenças/]
+ ]){
+  const path='/noticias/'+slug+'/',picture='/noticias/'+slug+'.jpg';
+  assert.ok(landing.includes('href="'+path+'"'));
+  const item=await fetch(origin+path);assert.equal(item.status,200,path);
+  const html=await item.text();
+  assert.match(html,expected);
+  assert.equal(nodes(parse(html)).filter(n=>n.tagName==='h1').length,1);
+  assert.match(html,/property="og:type" content="article"/);
+  assert.ok(html.includes('property="og:image" content="https://www.lutapelacomunidade.com.br'+picture+'"'));
+  assert.doesNotMatch(html,/codex-clipboard|WhatsApp Image|data:image\/jpeg|@gmail/);
+  if(slug.startsWith('vagas')||slug.startsWith('jiu-'))assert.ok(html.includes('href="/inscricao/"'));
+  if(slug.startsWith('vagas'))assert.match(html,/10h30 às 11h30/);
+  const asset=await fetch(origin+picture);assert.equal(asset.status,200);
+  assert.equal(asset.headers.get('content-type'),'image/jpeg');
+ }
+ assert.equal((await fetch(origin+'/noticias/turma-carangola.jpg')).status,200);
  const image=await fetch(origin+'/noticias/amavale-estadual.jpg');
  assert.equal(image.headers.get('content-type'),'image/jpeg');
  assert.ok((await image.arrayBuffer()).byteLength>10000);

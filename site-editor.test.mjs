@@ -28,7 +28,12 @@ test('Editor: treinamento substitui a consulta de agendamento e preserva o próp
  }
 });
 test('Editor: catálogo cobre páginas reais, formulários e imagens dos núcleos sem código executável',()=>{
- assert.equal(editorPages.length,11);
+ assert.equal(editorPages.length,15);
+ for(const slug of ['vagas-vale-do-carangola','jiu-jitsu-valparaiso','ferias-e-volta-ao-tatame','balanco-tatame-2026']){
+  const page='/noticias/'+slug+'/';
+  assert.ok(editorPages.some(entry=>entry.page===page));
+  assert.ok(catalogFor('/noticias/').fields.some(f=>f.value===page));
+ }
  assert.ok(catalogFor('/noticias/').fields.some(f=>f.value==='/noticias/amavale-estadual-jiu-jitsu/'));
  assert.ok(catalogFor('/noticias/amavale-estadual-jiu-jitsu/').fields.some(f=>f.value.includes('professor Fernando')));
  for(const p of editorPages){const c=catalogFor(p.page);assert.ok(c.fields.length>10);assert.equal(new Set(c.fields.map(f=>f.id)).size,c.fields.length);assert.ok(!c.fields.some(f=>f.value.includes('function renderTraining')||f.value.includes('addEventListener')))}

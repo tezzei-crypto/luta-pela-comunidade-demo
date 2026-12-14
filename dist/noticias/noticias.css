@@ -85,3 +85,7 @@
   .news-copy { margin-top: 26px; font-size: 1.1rem; }
   .news-lead { margin: 16px 0 22px; }
 }
+
+.news-feature + .news-feature { border-top: 1px solid #b9c5d0; margin-top: clamp(36px,5vw,64px); padding-top: clamp(36px,5vw,64px); }
+.news-extra { width: 100%; height: auto; display: block; border-radius: 6px; margin: 12px 0 20px; }
+.news-copy p a { text-decoration: underline; text-underline-offset: .2em; }

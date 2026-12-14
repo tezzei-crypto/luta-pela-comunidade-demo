@@ -7,7 +7,12 @@ import {fail} from './portal-domain.mjs';
 
 export const publicRoot=path.join(path.dirname(fileURLToPath(import.meta.url)),'dist');
 export const editorPages=Object.freeze([
- ['/', 'Página inicial'],['/noticias/','Notícias'],['/noticias/amavale-estadual-jiu-jitsu/','Notícia · Amavale no Estadual'],
+ ['/', 'Página inicial'],['/noticias/','Notícias'],
+ ['/noticias/vagas-vale-do-carangola/','Notícia · Vale do Carangola'],
+ ['/noticias/jiu-jitsu-valparaiso/','Notícia · Valparaíso'],
+ ['/noticias/ferias-e-volta-ao-tatame/','Notícia · Calendário'],
+ ['/noticias/balanco-tatame-2026/','Notícia · Resultados'],
+ ['/noticias/amavale-estadual-jiu-jitsu/','Notícia · Amavale no Estadual'],
  ['/inscricao/','Inscrição de alunos'],['/patrocinar/','Patrocínio'],
  ['/agendamento/','Agendamento'],['/treinamento/','Treinamento'],['/transparencia/','Transparência'],
  ['/contato/','Contato da secretaria'],['/unidades/amavale/','Núcleo Amavale'],
