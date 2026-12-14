@@ -4,7 +4,10 @@ const json=(data,status=200)=>Response.json(data,{status,headers});
 export async function handleWorkforce({req,route,method,url,store,actor}){
  const body=async()=>{try{const p=await req.json();if(!p||typeof p!=='object'||Array.isArray(p))throw Error();return p}catch{fail('Dados inválidos.')}};
  if(route==='/monitors'&&method==='GET')return json({monitors:await store.monitors(actor)});
- if(route==='/monitors'&&method==='POST')return json({monitor:await store.saveMonitor(actor,null,await body()),message:'Monitor cadastrado. Este registro não cria uma conta de acesso.'},201);
+ if(route==='/monitors'&&method==='POST'){
+  const monitor=await store.saveMonitor(actor,null,await body());
+  return json({monitor,message:monitor.portal_access?'Monitor cadastrado com acesso à chamada e às fotos nos núcleos selecionados.':'Monitor cadastrado. Este registro não cria uma conta de acesso.'},201);
+ }
  const m=route.match(/^\/monitors\/([0-9a-f-]{36})$/i);if(m&&method==='PATCH')return json({monitor:await store.saveMonitor(actor,m[1],await body()),message:'Cadastro do monitor atualizado.'});
  if(route==='/workforce'&&method==='GET')return json({people:await store.workforceRoster(actor,url.searchParams.get('unit'))});
  if(route==='/workforce-sessions'&&method==='GET')return json({sessions:await store.workforceSessions(actor,url.searchParams.get('unit'))});

@@ -24,7 +24,13 @@ export function classEvidence({db,get,all,run,tx,requireRole,audit,objectPath,le
  const writable=(actor,id)=>{const c=lesson(actor,id);if(c.cancelled||c.day>localDay())fail('A foto deve ser vinculada a uma aula realizada e não cancelada.');return c};
  const log=(actor,id,action,note='')=>{run('INSERT INTO class_photo_history(class_id,actor,action,note,created_at) VALUES(?,?,?,?,?)',id,actor,action,note,new Date().toISOString());audit(actor,'class.photo.'+action+':'+id)};
  return {
-  async classEvidence(actor,id){const c=lesson(actor,id);return {lesson:c,check:{...state(id),attendance_fingerprint:fingerprint(id)},can_review:['admin','secretary'].includes(requireRole(actor,['admin','secretary','teacher']).role),photos:all('SELECT id,caption,size,created_at FROM class_photos WHERE class_id=? ORDER BY rowid DESC',id),history:all('SELECT h.action,h.note,h.created_at FROM class_photo_history h WHERE class_id=? ORDER BY h.id DESC LIMIT 30',id)}},
+  async classEvidence(actor,id){const c=lesson(actor,id);
+   if(requireRole(actor,['admin','secretary','teacher','monitor']).role==='monitor'){
+    const {status,version}=state(id);
+    return {lesson:{cancelled:c.cancelled},check:{status,version},can_review:false,can_view_history:false,history:[],
+     photos:all('SELECT id,created_at FROM class_photos WHERE class_id=? ORDER BY rowid DESC LIMIT 1',id)};
+   }
+   return {lesson:c,check:{...state(id),attendance_fingerprint:fingerprint(id)},can_review:['admin','secretary'].includes(requireRole(actor,['admin','secretary','teacher']).role),photos:all('SELECT id,caption,size,created_at FROM class_photos WHERE class_id=? ORDER BY rowid DESC',id),history:all('SELECT h.action,h.note,h.created_at FROM class_photo_history h WHERE class_id=? ORDER BY h.id DESC LIMIT 30',id)}},
   async addClassPhoto(actor,id,bytes,p){
    writable(actor,id);if(!p||!/^([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i.test(p.request_id)||typeof p.caption!=='string'||p.caption.length>500||/[\x00-\x1f]/.test(p.caption))fail('Confira a foto, a identificação do envio e a legenda (até 500 caracteres).');
    const normalized=await normalizeClassPhoto(bytes,p.mime),requestHash=hash(Buffer.concat([normalized,Buffer.from(JSON.stringify([id,actor,p.caption.trim()]))]));
@@ -36,7 +42,9 @@ export function classEvidence({db,get,all,run,tx,requireRole,audit,objectPath,le
     run("INSERT INTO class_photo_checks(class_id,version,status,fingerprint) VALUES(?,1,'pending',?) ON CONFLICT(class_id) DO UPDATE SET version=version+1,status='pending',fingerprint=excluded.fingerprint,note='',reviewed_by=NULL,reviewed_at=''",id,fingerprint(id));log(actor,id,'uploaded',p.caption.trim());return {id:p.request_id,replayed:false};
    })}catch(e){if(written)fs.unlinkSync(dest);throw e}
   },
-  async classPhoto(actor,id,photo){lesson(actor,id);const row=get('SELECT * FROM class_photos WHERE class_id=? AND id=?',id,photo);if(!row)fail('Foto não localizada.',404);audit(actor,'class.photo.read:'+photo);return fs.readFileSync(objectPath(row.object_path));},
+  async classPhoto(actor,id,photo){lesson(actor,id);
+   if(requireRole(actor,['admin','secretary','teacher','monitor']).role==='monitor'&&get('SELECT id FROM class_photos WHERE class_id=? ORDER BY rowid DESC LIMIT 1',id)?.id!==photo)fail('Somente a foto atual está disponível.',403);
+   const row=get('SELECT * FROM class_photos WHERE class_id=? AND id=?',id,photo);if(!row)fail('Foto não localizada.',404);audit(actor,'class.photo.read:'+photo);return fs.readFileSync(objectPath(row.object_path));},
   async reviewClassPhoto(actor,id,p){return tx(()=>{requireRole(actor,['admin','secretary']);writable(actor,id);const s=state(id),latest=get('SELECT id FROM class_photos WHERE class_id=? ORDER BY rowid DESC LIMIT 1',id);if(!latest)fail('A aula ainda não tem foto.');if(!p||!Number.isSafeInteger(p.version)||s.version!==p.version||p.photo_id!==latest.id||p.attendance_fingerprint!==fingerprint(id))fail('A foto ou chamada mudou. Reabra antes de conferir.',409);if(!['approved','needs_photo'].includes(p.decision)||typeof p.note!=='string'||p.note.length>500||/[\x00-\x1f]/.test(p.note)||p.decision==='needs_photo'&&p.note.trim().length<5)fail('Confira a decisão; explique o pedido de nova foto (5 a 500 caracteres).');run('UPDATE class_photo_checks SET version=version+1,status=?,fingerprint=?,note=?,reviewed_by=?,reviewed_at=? WHERE class_id=?',p.decision,fingerprint(id),p.note.trim(),actor,new Date().toISOString(),id);log(actor,id,p.decision,p.note.trim());return state(id)})},
   classEvidenceFingerprint:fingerprint
  };

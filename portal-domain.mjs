@@ -1,7 +1,7 @@
 import {createHmac,timingSafeEqual} from 'node:crypto';
 export const COLUMNS=['id','name','birth_date','status','height_cm','weight_kg','kimono','rashguard','shorts','version'];
 export const KINDS={photo:'Foto',student_document:'Documento do aluno',guardian_document:'Documento do responsável',consent:'Autorização',report_card:'Boletim escolar',medical_certificate:'Atestado médico'};
-export const ROLES=['admin','secretary','psychologist','social_worker','guardian','teacher'];
+export const ROLES=['admin','secretary','psychologist','social_worker','guardian','teacher','monitor'];
 export function fail(message,status=400){throw Object.assign(new Error(message),{status})}
 export function ageAt(birth,now=new Date()){
  const p=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now).map(p=>[p.type,p.value]));

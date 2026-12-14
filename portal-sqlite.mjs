@@ -38,7 +38,7 @@ import {fail,COLUMNS,validateStudent} from './portal-domain.mjs';
 
 const schema=`
 PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
-CREATE TABLE IF NOT EXISTS members(user_id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,role TEXT NOT NULL CHECK(role IN ('admin','secretary','psychologist','social_worker','guardian','teacher')),active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)));
+CREATE TABLE IF NOT EXISTS members(user_id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,role TEXT NOT NULL CHECK(role IN ('admin','secretary','psychologist','social_worker','guardian','teacher','monitor')),active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)));
 CREATE TABLE IF NOT EXISTS students(id TEXT PRIMARY KEY,name TEXT NOT NULL,birth_date TEXT NOT NULL,status TEXT NOT NULL CHECK(status IN ('approved','pending','inactive')),height_cm REAL,weight_kg REAL,kimono TEXT NOT NULL DEFAULT '',rashguard TEXT NOT NULL DEFAULT '',shorts TEXT NOT NULL DEFAULT '',version INTEGER NOT NULL DEFAULT 1,updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS links(user_id TEXT NOT NULL REFERENCES members(user_id),student_id TEXT NOT NULL REFERENCES students(id),PRIMARY KEY(user_id,student_id));
 CREATE TABLE IF NOT EXISTS documents(id TEXT PRIMARY KEY,student_id TEXT NOT NULL REFERENCES students(id),kind TEXT NOT NULL,object_path TEXT UNIQUE NOT NULL,original_name TEXT NOT NULL,mime TEXT NOT NULL,size INTEGER NOT NULL,created_by TEXT NOT NULL REFERENCES members(user_id),created_at TEXT NOT NULL);
@@ -84,6 +84,7 @@ export function createSqliteStore(env,{transport=fetch}={}){
  const scope=unitScope({db,get,all,requireRole});
  const teaching=teacherTools({db,get,all,run,tx,requireRole,scope,audit});
  const staff=staffAccounts({db,get,all,run,tx,requireRole,scope,audit});
+ const workforce=workforceTools({db,get,all,run,tx,requireRole,scope,audit});
  const project=projectTools({db,get,all,run,tx,requireRole,scope,audit,officialStart,requireUnit:teaching.requireUnit,onAttendanceChanged:()=>{insights?.attendanceReconcile();rollcalls?.rollcallReconcile()}});
  const evidence=classEvidence({db,get,all,run,tx,requireRole,audit,objectPath,lessonAccess:project.lessonAccess});
  const professionals=professionalTools({db,get,all,run,tx,requireRole,scope,audit});
@@ -114,7 +115,7 @@ export function createSqliteStore(env,{transport=fetch}={}){
  const api={
   ...siteEditor({db,get,all,run,tx,requireRole,scope,audit,objectPath}),
   ...diagnostics({db,get,all,run,tx,requireRole,scope,audit}),
-  ...contactSettings({db,get,run,tx,requireRole,audit}),...insights,...rollcalls,...staff,...project,...evidence,...teaching,...professionals,...scheduling,...workforceTools({db,get,all,run,tx,requireRole,scope,audit}),...studentDetails({db,get,all,run,tx,requireRole,scope,audit,officialStart,absenceStart:()=>insights.readAbsencePolicy().count_from,onManualRegistration:(actor,p,id)=>{if(p.quick_intake_id)api.attachIntakeRegistration(actor,p.quick_intake_id,id)}}),
+  ...contactSettings({db,get,run,tx,requireRole,audit}),...insights,...rollcalls,...staff,...project,...evidence,...teaching,...professionals,...scheduling,...workforce,...studentDetails({db,get,all,run,tx,requireRole,scope,audit,officialStart,absenceStart:()=>insights.readAbsencePolicy().count_from,onManualRegistration:(actor,p,id)=>{if(p.quick_intake_id)api.attachIntakeRegistration(actor,p.quick_intake_id,id)}}),
   ...agendaNotices,
   ...whatsappNotices({db,get,all,run,tx,requireRole,audit,env,transport,targets:()=>[...insights.absenceWhatsappTargets(),...rollcalls.rollcallWhatsappTargets()]}),
   ...whatsappAgendaBot({db,get,all,run,tx,env,transport,scheduling,professionalApproved:professionals.professionalApproved,audit}),
@@ -165,7 +166,7 @@ export function createSqliteStore(env,{transport=fetch}={}){
   }),
   setMember:async(actor,uid,role,active)=>tx(()=>{
    requireRole(actor,['admin','secretary']);const target=get('SELECT * FROM members WHERE user_id=?',uid);
-   if(actor===uid||!target||['admin','secretary'].includes(target.role)||!['guardian','psychologist','social_worker','teacher'].includes(role)||role==='teacher'&&target.role!=='teacher'||typeof active!=='boolean')fail('Conta inválida.',403);
+   if(actor===uid||!target||['admin','secretary','monitor'].includes(target.role)||!['guardian','psychologist','social_worker','teacher'].includes(role)||role==='teacher'&&target.role!=='teacher'||typeof active!=='boolean')fail('Conta inválida.',403);
    run('UPDATE members SET role=?,active=? WHERE user_id=?',role,Number(active),uid);run('DELETE FROM links WHERE user_id=?',uid);run('DELETE FROM teacher_units WHERE user_id=?',uid);run("UPDATE teacher_profiles SET status='pending',test_access=0,version=version+1 WHERE user_id=?",uid);run("UPDATE professional_profiles SET status='pending',version=version+1 WHERE user_id=?",uid);run('DELETE FROM sessions WHERE user_id=?',uid);run('DELETE FROM challenges WHERE email=?',target.email);audit(actor,'member.update:'+uid);
   }),
   registrations:async(status,offset=0,unit='')=>all('SELECT id,student_name,birth_date,unit,status,student_id,version,created_at FROM registrations WHERE status=? AND (?=\'\' OR unit=?) ORDER BY created_at,id LIMIT 51 OFFSET ?',status,unit,unit,offset),

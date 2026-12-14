@@ -1,3 +1,4 @@
+import {monitorUnits} from './monitor-access.mjs';
 import {validateReportDetails} from './report-schema.mjs';
 import {randomUUID,createHash} from 'node:crypto';
 import {fail,ageAt} from './portal-domain.mjs';
@@ -27,7 +28,7 @@ export function teacherTools({db,get,all,run,tx,requireRole,scope,audit}){
  return {
   requireUnit,
   async teacherTestAccess(actor){requireRole(actor,['teacher']);return !!profile(actor)?.test_access},
-  async availableUnits(actor){const m=requireRole(actor,['admin','secretary','teacher','psychologist','social_worker']);if(['psychologist','social_worker'].includes(m.role))return UNITS.filter(u=>{try{requireReportUnit(actor,u);return true}catch{return false}});return m.role==='teacher'?((profile(actor)?.status==='verified'||profile(actor)?.test_access)?unitsFor(actor):[]):UNITS},
+  async availableUnits(actor){const m=requireRole(actor,['admin','secretary','teacher','psychologist','social_worker','monitor']);if(m.role==='monitor')return monitorUnits(all,actor);if(['psychologist','social_worker'].includes(m.role))return UNITS.filter(u=>{try{requireReportUnit(actor,u);return true}catch{return false}});return m.role==='teacher'?((profile(actor)?.status==='verified'||profile(actor)?.test_access)?unitsFor(actor):[]):UNITS},
   async unitRoster(actor,unit){requireReportUnit(actor,unit);return all("SELECT id,name,birth_date FROM students WHERE substr(id,1,5)=? AND status='approved' ORDER BY name,id",PREFIX[unit]).map(s=>({id:s.id,name:s.name,age:ageAt(s.birth_date)}))},
   async teachers(actor){requireRole(actor,['admin','secretary']);return all("SELECT user_id FROM members WHERE role='teacher' ORDER BY email").map(m=>profile(m.user_id)).filter(Boolean).concat(all('SELECT user_id FROM teacher_drafts ORDER BY updated_at').map(r=>draft(r.user_id)))},
   async teacher(actor,uid){return readTeacher(actor,uid)},

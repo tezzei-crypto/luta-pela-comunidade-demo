@@ -106,3 +106,73 @@ test('Professor de teste: autorização explícita do administrador preserva pen
  await f.store.saveTeacher(f.admin.user_id,person.user_id,{...data,version:1,test_access:false});assert.equal((await f.request(token,'/groups?unit=amavale')).status,403);
  assert.ok((await f.store.auditLog()).some(r=>r.action==='teacher.test_access:'+person.user_id+':true'));
 });
+
+import {localDay} from './professional-tools.mjs';
+import {migrateMembers} from './portal-migrations.mjs';
+import {DatabaseSync} from 'node:sqlite';
+import sharp from 'sharp';
+
+test('Migração preserva contas e vínculos anteriores ao acesso de monitor',t=>{
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ db.exec(`CREATE TABLE members(user_id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,role TEXT CHECK(role IN ('teacher','admin')),active INTEGER);
+ INSERT INTO members VALUES('1','docente@example.test','teacher',1);
+ CREATE TABLE enrollment(teacher_id TEXT REFERENCES members(user_id));INSERT INTO enrollment VALUES('1')`);
+ migrateMembers(db);migrateMembers(db);
+ assert.equal(db.prepare('SELECT role FROM members JOIN enrollment ON teacher_id=user_id').get().role,'teacher');
+ assert.equal(db.prepare('PRAGMA foreign_keys').get().foreign_keys,1);
+ assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+ db.exec("INSERT INTO members VALUES('2','auxiliar@example.test','monitor',1)");
+});
+
+test('Monitor autorizado pelo administrador acessa apenas chamadas e fotos no período e núcleo da concessão',async t=>{
+ const f=await fixture(t),admin=await f.login(f.admin.email),sec=await f.login(f.sec.email);
+ const data={...f.monitorData,name:'Apoio Fictício',email:'apoio@example.test',portal_access:true};
+ const ok=async(response,status=200)=>{const res=await response,p=await res.json();assert.equal(res.status,status,p.message||p.error);return p};
+ const create=(token,p)=>f.request(token,'/monitors','POST',p);
+ assert.equal((await create(sec,data)).status,403);
+ assert.equal((await create(admin,{...data,email:f.teacher.email})).status,409);
+ const {monitor}=await ok(create(admin,data),201);
+ assert.equal(monitor.portal_access,true);
+ assert.equal((await create(admin,data)).status,409);
+ const token=await f.login(data.email);
+ const call=(route,method,p)=>f.request(token,route,method,p);
+ assert.equal((await ok(call('/me'))).role,'monitor');
+ assert.deepEqual((await ok(call('/units'))).units,['amavale']);
+ const day=localDay(),group=await f.store.saveGroup(f.admin.user_id,null,{unit:'amavale',label:'Treino simulado',weekdays:[new Date(day+'T12:00:00Z').getUTCDay()],start_time:'10:30',end_time:'11:00',active:true,version:0,students:[f.pupil.id],teachers:[f.teacher.user_id]});
+ const groups=(await ok(call('/groups?unit=amavale'))).groups;
+ assert.ok(groups.some(g=>g.id===group.id));assert.ok(groups.every(g=>!g.teachers));
+ for(const route of ['/students','/teachers','/members','/monitors','/registrations','/finance','/attendance.csv','/class-reviews','/backups','/groups?unit=vale-do-carangola','/classes?unit=vale-do-carangola']){
+  assert.equal((await call(route)).status,403,route);
+ }
+ const open=date=>call('/classes','POST',{day:date,group_id:group.id});
+ for(const delta of [-7,7]){
+  const outside=new Date(Date.parse(day+'T12:00:00Z')+delta*86400000).toISOString().slice(0,10);
+  assert.equal((await open(outside)).status,403);
+  const other=await f.store.createClass(f.admin.user_id,{day:outside,group_id:group.id});
+  for(const path of ['/photos','/attendance'])assert.equal((await call('/classes/'+other.id+path)).status,403);
+ }
+ const {lesson}=await ok(open(day),201);
+ assert.deepEqual((await ok(open(day),201)).lesson,lesson);
+ const base='/classes/'+lesson.id;
+ assert.equal((await ok(call('/classes?unit=amavale'))).classes.length,1);
+ for(const [path,method] of [['/cancellation','POST'],['/attendance-history','GET'],['/photos/'+randomUUID()+'/review','POST']]){
+  assert.equal((await call(base+path,method)).status,403);
+ }
+ const rows=[{id:f.pupil.id,status:'present',version:0}];
+ await ok(call(base+'/attendance','POST',{rows}));
+ assert.equal((await call(base+'/attendance','POST',{rows})).status,409);
+ const result=await ok(call(base+'/attendance'));
+ assert.equal(result.students[0].status,'present');assert.equal(result.students[0].updated_by,undefined);
+ const buffer=await sharp({create:{width:600,height:400,channels:3,background:'#1099bb'}}).jpeg().toBuffer();
+ const reqId=randomUUID(),upload=()=>{
+  const form=new FormData();form.set('file',new Blob([buffer],{type:'image/jpeg'}),'foto.jpg');form.set('request_id',reqId);form.set('version','0');
+  return handlePortal(new Request(f.env.PUBLIC_ORIGIN+'/api/portal'+base+'/photos',{headers:{Origin:f.env.PUBLIC_ORIGIN,Authorization:'Bearer '+token},method:'POST',body:form}),f.env,f.store);
+ };
+ await ok(upload(),201);assert.equal((await ok(upload())).replayed,true);
+ const evidence=await ok(call(base+'/photos'));assert.equal(evidence.can_review,false);
+ assert.equal(evidence.photos.length,1);assert.equal((await call(base+'/photos/'+evidence.photos[0].id)).status,200);
+ const edit=(token,p)=>f.request(token,'/monitors/'+monitor.id,'PATCH',{...data,version:monitor.version,...p});
+ assert.equal((await edit(sec,{units:['vale-do-carangola']})).status,403);
+ await ok(edit(admin,{active:false,portal_access:false}));
+ assert.equal((await call('/me')).status,401);
+});

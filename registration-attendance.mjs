@@ -32,7 +32,7 @@ export function registrationAttendance({db,get,all,run,audit}){
    const old=get('SELECT * FROM registration_attendance WHERE class_id=? AND registration_id=?',lesson.id,r.id);
    if((old?.version||0)!==r.version)fail('A chamada foi alterada. Recarregue antes de salvar.',409);
    if((old?.status||'unmarked')===r.status)return;
-   const who=get("SELECT m.role,COALESCE(NULLIF(p.name,''),NULLIF(t.name,''),m.email) AS name FROM members m LEFT JOIN administrative_profiles p USING(user_id) LEFT JOIN teacher_profiles t USING(user_id) WHERE m.user_id=?",actor),at=new Date().toISOString();
+   const who=get("SELECT m.role,COALESCE(NULLIF(p.name,''),NULLIF(t.name,''),(SELECT p2.name FROM monitor_access ma JOIN monitors p2 ON ma.monitor_id=p2.id WHERE ma.user_id=m.user_id),m.email) AS name FROM members m LEFT JOIN administrative_profiles p USING(user_id) LEFT JOIN teacher_profiles t USING(user_id) WHERE m.user_id=?",actor),at=new Date().toISOString();
    const eventId=get('SELECT MAX(COALESCE((SELECT max(id) FROM attendance_changes),0),COALESCE((SELECT max(id) FROM registration_attendance_changes),0))+1 AS id').id;
    run('INSERT INTO registration_attendance_changes VALUES(?,?,?,?,?,?,?,?,?,?,?)',eventId,lesson.id,r.id,old?.status||'unmarked',r.status,r.version+1,actor,who.name,who.role,at,'change');
    run('INSERT INTO registration_attendance VALUES(?,?,?,?,?,?) ON CONFLICT(class_id,registration_id) DO UPDATE SET status=excluded.status,version=excluded.version,updated_by=excluded.updated_by,updated_at=excluded.updated_at',lesson.id,r.id,r.status,r.version+1,actor,at);

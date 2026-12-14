@@ -9,5 +9,5 @@ export function systemSync({db,get,requireRole,secret}){
   const changed=columns.map(k=>'OLD."'+k+'" IS NOT NEW."'+k+'"').join(' OR ');
   for(const event of ['INSERT','UPDATE','DELETE'])db.exec(`CREATE TRIGGER IF NOT EXISTS sync_${table}_${event.toLowerCase()} AFTER ${event} ON ${table} ${event==='UPDATE'?'WHEN '+changed:''} BEGIN UPDATE system_revision SET version=version+1 WHERE id=1; END`);
  }
- return {async systemRevision(actor){requireRole(actor,['admin','secretary','teacher','guardian','psychologist','social_worker']);const row=get('SELECT version FROM system_revision WHERE id=1'),day=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());return {revision:createHmac('sha256',secret).update(String(row.version)+'|'+day).digest('hex'),poll_after_seconds:20}}};
+ return {async systemRevision(actor){requireRole(actor,['admin','secretary','teacher','guardian','psychologist','social_worker','monitor']);const row=get('SELECT version FROM system_revision WHERE id=1'),day=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());return {revision:createHmac('sha256',secret).update(String(row.version)+'|'+day).digest('hex'),poll_after_seconds:20}}};
 }

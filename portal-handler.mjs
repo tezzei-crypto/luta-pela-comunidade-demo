@@ -82,7 +82,7 @@ export async function handlePortal(req,env=process.env,injectedStore){
   };
   const roster=async()=>staff?store.students():linked.length?store.students(linked):[];
   if(route==='/auth/verify'&&method==='POST')return json({access_token:session.access_token,expires_in:session.expires_in,role,email:member.email});
-  if(route==='/me'&&method==='GET')return json({role,email:member.email,user_id:actor,...(['admin','secretary','teacher'].includes(role)&&store.attendanceAuthority?await store.attendanceAuthority(actor):{}),session_expires_at:user.expires_at,...(staff?{units:administrativeUnits,scope:role==='admin'?'global':'units'}:{}),...(role==='teacher'?{test_access:await store.teacherTestAccess(actor)}:{})});
+  if(route==='/me'&&method==='GET')return json({role,email:member.email,user_id:actor,...(['admin','secretary','teacher','monitor'].includes(role)&&store.attendanceAuthority?await store.attendanceAuthority(actor):{}),session_expires_at:user.expires_at,...(staff?{units:administrativeUnits,scope:role==='admin'?'global':'units'}:{}),...(role==='teacher'?{test_access:await store.teacherTestAccess(actor)}:{})});
   const professionals=await handleProfessionals({req,route,method,url,store,actor});if(professionals)return professionals;
   const caseFiles=await handleStudentCaseFiles({req,route,method,store,actor});if(caseFiles)return caseFiles;
   const details=await handleStudentDetails({req,route,method,store,actor});if(details)return details;
@@ -128,8 +128,12 @@ export async function handlePortal(req,env=process.env,injectedStore){
   const groupMatch=route.match(/^\/groups\/([0-9a-f-]{36})$/i);
   if(groupMatch&&method==='GET')return json({group:await store.group(actor,groupMatch[1])});
   if(groupMatch&&method==='PATCH')return json({group:await store.saveGroup(actor,groupMatch[1],await body()),message:'Turma e matrículas atualizadas. Aulas já abertas preservam a lista registrada.'});
-  if(route==='/classes'&&method==='GET'){requireRole('admin','secretary','teacher');return json({classes:await store.classes(actor,url.searchParams.get('unit'))})}
-  if(route==='/classes'&&method==='POST'){requireRole('admin','secretary','teacher');return json({lesson:await store.createClass(actor,await body())},201)}
+  if(route==='/classes'&&method==='GET'){requireRole('admin','secretary','teacher','monitor');return json({classes:await store.classes(actor,url.searchParams.get('unit'))})}
+  if(route==='/classes'&&method==='POST'){
+   requireRole('admin','secretary','teacher','monitor');
+   const lesson=await store.createClass(actor,await body());
+   return json({lesson:role==='monitor'?{id:lesson.id}:lesson},201);
+  }
   if(route==='/attendance.csv'&&method==='GET'){
    requireRole('admin','secretary','teacher');const rows=await store.attendanceExport(actor,url.searchParams.get('unit'),url.searchParams.get('from'),url.searchParams.get('to'));
    return new Response(csv(rows,['date','time','class','unit','student_id','name','status','version','updated_at','updated_by','updated_by_name','record_type']),{headers:{...privateHeaders,'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="presencas.csv"'}});
@@ -137,7 +141,15 @@ export async function handlePortal(req,env=process.env,injectedStore){
   const historyMatch=route.match(/^\/classes\/([0-9a-f-]{36})\/attendance-history$/i);if(historyMatch&&method==='GET'){requireRole('admin','secretary','teacher');return json(await store.attendanceHistory(actor,historyMatch[1],url.searchParams.get('before')));}
   const cancelMatch=route.match(/^\/classes\/([0-9a-f-]{36})\/cancellation$/i);if(cancelMatch&&method==='POST')return json({lesson:await store.cancelClass(actor,cancelMatch[1],await body()),message:'Situação da aula atualizada.'});
   const classMatch=route.match(/^\/classes\/([0-9a-f-]+)\/attendance$/i);
-  if(classMatch){requireRole('admin','secretary','teacher');if(!uuid(classMatch[1]))fail('Aula inválida.');if(method==='GET')return json(await store.attendance(actor,classMatch[1]));if(method==='POST'){await store.markAttendance(actor,classMatch[1],(await body()).rows);return json({message:'Chamada salva.'})}}
+  if(classMatch){requireRole('admin','secretary','teacher','monitor');if(!uuid(classMatch[1]))fail('Aula inválida.');if(method==='GET'){
+    const result=await store.attendance(actor,classMatch[1]);
+    if(role==='monitor'){
+     const {id,unit,day,time,label,cancelled}=result.lesson;
+     return json({lesson:{id,unit,day,time,label,cancelled},can_write:result.can_write,
+      students:result.students.map(({id,name,provisional,status,version})=>({id,name,provisional,status,version}))});
+    }
+    return json(result);
+   }if(method==='POST'){await store.markAttendance(actor,classMatch[1],(await body()).rows);return json({message:'Chamada salva.'})}}
   const appointmentMatch=route.match(/^\/students\/(UND[1-3]_\d{6})\/appointment$/);
   if(appointmentMatch){
    requireRole('admin','secretary','guardian');const context=await store.appointmentContext(actor,appointmentMatch[1]);

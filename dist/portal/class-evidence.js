@@ -24,6 +24,7 @@ export async function mountClassEvidence({api,el,field,action,notice},box,id,{al
     review.addEventListener('submit',action(async()=>{const result=await api('/classes/'+id+'/photos/'+latest.id+'/review',{method:'POST',data:{version:p.check.version,attendance_fingerprint:p.check.attendance_fingerprint,decision:review.elements.decision.value,note:note.value}});await load();notice(result.message)}));box.append(review);
    }
   }
+  if(p.can_view_history===false)return;
   const history=el('details');history.append(el('summary','Histórico de fotos e conferências ('+p.photos.length+' fotos)'));
   for(const photo of p.photos){const button=el('button','Abrir foto de '+new Date(photo.created_at).toLocaleString('pt-BR'),{type:'button',class:'secondary'});button.addEventListener('click',action(async()=>{const blob=await api('/classes/'+id+'/photos/'+photo.id,{blob:true});if(!button.isConnected||current!==generation)return;const img=el('img',undefined,{alt:'Foto anterior da aula',class:'class-photo-preview'}),url=URL.createObjectURL(blob);imageUrls.set(img,url);img.src=url;button.replaceWith(img)}));history.append(button)}
   for(const h of p.history)history.append(el('p',new Date(h.created_at).toLocaleString('pt-BR')+' · '+(historyLabels[h.action]||h.action)+(h.note?' · '+h.note:'')));box.append(history);

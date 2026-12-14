@@ -6,6 +6,13 @@ export const CARE_ROLES=['psychologist','social_worker'];
 export function requireRouteAccess(role,route,method){
  if(/^\/finance(?:\/|$)/.test(route)&&role!=='admin')fail('O financeiro exige acesso de administrador.',403);
  if(/^\/backups(?:\/|$)/.test(route)&&role!=='admin')fail('Esta operação exige a administração geral.',403);
+ if(role==='monitor'){
+  if(method==='GET'&&['/me','/sync','/units','/groups'].includes(route))return;
+  if(method==='POST'&&['/auth/verify','/auth/logout'].includes(route))return;
+  if(['GET','POST'].includes(method)&&(route==='/classes'||/^\/classes\/[0-9a-f-]{36}\/(attendance|photos)$/i.test(route)))return;
+  if(method==='GET'&&/^\/classes\/[0-9a-f-]{36}\/photos\/[0-9a-f-]{36}$/i.test(route))return;
+  fail('Acesso de monitor restrito à chamada e à foto da aula.',403);
+ }
  if(role==='secretary'){
   if(/^\/(staff-accounts|members|links|audit|site-editor|contact-settings|graduation-policy|diagnostics)(?:\/|$)/.test(route)||route==='/rollcall-settings'&&method!=='GET')fail('Esta operação exige a administração geral.',403);
   return;
