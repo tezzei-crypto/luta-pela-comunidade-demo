@@ -10,5 +10,13 @@ test('painel distingue Drive pendente, preserva formulário com erro e exige nov
  u.w.me=null;d.dispatchEvent(new u.w.Event('portal:logout'));assert.equal(d.getElementById('backup-area'),null);assert.equal(d.getElementById('backup-attention'),null);
 });
 test('perfis restritos não carregam nem exibem backups',async t=>{const u=ui(t,'teacher');await u.start();assert.equal(u.w.calls.length,0);assert.equal(u.w.document.getElementById('backup-area'),null)});
+test('cópias externas aparecem com acesso privado ao Drive e sem ações locais inválidas',async t=>{
+ const u=ui(t),p={id:'fixture',created_at:new Date().toISOString(),size:1024,files:2,objects:0,sha256:'abc',drive_verified_at:'2026-01-01',drive_id:'file-institution'};
+ u.w.data.packages=[{...p,local_available:true},{...p,local_available:false},{...p,local_available:false,drive_id:'../invalid'}];
+ await u.start();const [local,remote,bad]=u.w.document.querySelectorAll('article');
+ assert.match(local.textContent,/Baixar cópia/);assert.doesNotMatch(remote.textContent,/Baixar cópia|Enviar/);
+ assert.equal(remote.querySelector('a').href,'https://drive.google.com/file/d/file-institution/view');
+ assert.equal(bad.querySelector('a'),null);assert.match(remote.textContent,/Registrar resultado/);
+});
 
 test('painel informa destinatários, horário e confirmação real dos avisos por email',async t=>{const u=ui(t);u.w.data.notifications={configured:true,recipients:['admin@example.test'],pending:1,unconfirmed:2,last_accepted:{accepted_at:'2026-10-10T11:00:00Z'}};u.w.data.external_pending=false;u.w.data.restore_pending=false;await u.start();const text=u.w.document.getElementById('backup-content').textContent;assert.match(text,/Resumo diário às 8h/);assert.match(text,/admin@example.test/);assert.match(text,/aceito pelo serviço/);assert.match(text,/não comprova entrega/);assert.match(u.w.document.getElementById('backup-attention').textContent,/email sem confirmação/)});

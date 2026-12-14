@@ -11,7 +11,7 @@ import {Header} from 'tar';
 import {createSqliteStore} from './portal-sqlite.mjs';
 import {handlePortal} from './portal-handler.mjs';
 import {createRecoveryPackage,restoreRecoveryPackage,digestFile,publicKeyInfo,safeRelative,recoverySpace} from './backup-core.mjs';
-import {uploadDriveBackup} from './backup-drive.mjs';
+import {uploadDriveBackup,driveReader} from './backup-drive.mjs';
 import {fixtureTeacher} from './school-fixtures.mjs';
 import {localDay} from './professional-tools.mjs';
 const keys=generateKeyPairSync('rsa',{modulusLength:3072,publicKeyEncoding:{type:'spki',format:'pem'},privateKeyEncoding:{type:'pkcs8',format:'pem'}}),hash=x=>createHash('sha256').update(x).digest('hex');
@@ -84,6 +84,87 @@ test('geração, download conferido, relatório e agendador; falha mantém backu
  fs.appendFileSync(path.join(f.dataDir,'recovery-backups',p.name),'bad');await assert.rejects(f.store.backupDownload(f.admin,p.id),e=>e.status===409);
 });
 const driveEnv={BACKUP_DRIVE_CLIENT_ID:'client-test',BACKUP_DRIVE_CLIENT_SECRET:'secret-test',BACKUP_DRIVE_REFRESH_TOKEN:'refresh-test'};
+test('relatório recente da chave atual continua válido fora das 40 linhas do painel',t=>{
+ const f=fixture(t),saved=f.store.backupSettings(f.admin,{public_key:keys.publicKey,key_saved:true,enabled:true,interval_hours:4,drive_folder:'',version:1});
+ for(let i=0;i<41;i++){
+  f.db.prepare('INSERT INTO recovery_packages(id,name,created_at,state,key_id,verified_at) VALUES(?,?,?,?,?,?)')
+    .run(randomUUID(),'backup-'+i+'.lpcb',new Date(Date.now()-i*14400000).toISOString(),'local_ready',saved.key_id,i===40?new Date().toISOString():null);
+ }
+ const s=f.store.backupStatus(f.admin);
+ assert.equal(s.packages.length,40);assert.equal(s.restore_pending,false);
+ f.db.exec("UPDATE recovery_packages SET key_id='other'");
+ assert.equal(f.store.backupStatus(f.admin).restore_pending,true);
+});
+test('após reinício, agendador recupera falha vencida com disco cheio e preserva histórico e arquivos únicos',async t=>{
+ const f=fixture(t),folder='folder-institutional',dir=path.join(f.dataDir,'recovery-backups');
+ fs.mkdirSync(dir);
+ const records=[];
+ for(let n=0;n<10;n++){
+  const id=randomUUID(),date=new Date(Date.UTC(2025,0,20-n)).toISOString(),name='backup-'+date.replace(/[-:.]/g,'')+'-'+id+'.lpcb',bytes=Buffer.from('fixture-'+n);
+  const rec={id,name,date,bytes,sha256:hash(bytes),md5:createHash('md5').update(bytes).digest('hex'),drive_id:'drive-file-'+n};
+  records.push(rec);
+  f.db.prepare('INSERT INTO recovery_packages(id,name,created_at,state,size,sha256,md5,drive_id,drive_verified_at,verified_at) VALUES(?,?,?,?,?,?,?,?,?,?)').run(id,name,date,n===8?'local_ready':'drive_verified',bytes.length,rec.sha256,rec.md5,n===8?null:rec.drive_id,n===8?null:date,n===7?date:null);
+  fs.writeFileSync(path.join(dir,name),bytes);
+ }
+ fs.writeFileSync(path.join(dir,'not-indexed.lpcb'),'keep');
+ const wanted=records[9],onDisk=()=>fs.existsSync(path.join(dir,wanted.name));
+ t.mock.method(fsp,'statfs',async()=>({bavail:onDisk()?1000:10**10,bsize:1}));
+ const seen=[];
+ const transport=async(url,options)=>{
+  if(url.includes('oauth2'))return Response.json({access_token:'fixture'});
+  if(url.includes('/'+folder+'?'))return Response.json({mimeType:'application/vnd.google-apps.folder',trashed:false,capabilities:{canAddChildren:true}});
+  if(url.includes('files?'))return Response.json({files:[]});
+  if(url.includes('/upload/'))return new Response('',{status:503});
+  const p=records.find(r=>url.includes('/'+r.drive_id+'?'));
+  if(!p)throw Error('unknown request');
+  seen.push(p.id);
+  if(url.endsWith('alt=media'))return new Response(p===wanted?p.bytes:Buffer.from('corrupt!!'));
+  return Response.json({id:p.drive_id,version:'3',name:p.name,trashed:false,parents:[folder],size:String(p.bytes.length),sha256Checksum:p.sha256,md5Checksum:p.md5,appProperties:{lpc_backup_id:p.id,lpc_sha256:p.sha256},capabilities:{canDownload:true}});
+ };
+ const store=createSqliteStore({...f.env,...driveEnv},{transport});
+ try{
+ store.backupSettings(f.admin,{public_key:keys.publicKey,key_saved:true,enabled:true,interval_hours:4,drive_folder:folder,version:1});
+ f.db.prepare("INSERT INTO recovery_runs(created_at,state) VALUES(?,'failed')").run(new Date(Date.now()-35*60000).toISOString());
+ await store.backupTick();await store.backupTick();
+ const s=store.backupStatus(f.admin);
+ assert.equal(s.last_run.state,'completed');assert.equal(s.packages.length,11);
+ assert.ok(s.packages[0].local_available);assert.equal(s.external_pending,true);
+ await assert.rejects(store.backupDrive(f.admin,wanted.id),{status:404});
+ assert.equal(onDisk(),false);assert.equal(s.packages.find(p=>p.id===wanted.id).local_available,false);
+ assert.equal(fs.existsSync(path.join(dir,'not-indexed.lpcb')),true);
+ for(const p of records.slice(0,9))assert.equal(await digestFile(path.join(dir,p.name)),p.sha256);
+ assert.ok(seen.every(id=>[wanted.id,records[6].id].includes(id)));
+ assert.equal(f.db.prepare("SELECT count(*) AS n FROM audit WHERE actor='system' AND action=?").get('backup.local_released:'+wanted.id).n,1);
+ }finally{store.close()}
+});
+test('Drive exige versão estável, pasta e identificador corretos, leitura integral e hashes iguais',async()=>{
+ const bytes=Buffer.from('fixture'),folderId='test-institution',p={id:randomUUID(),name:'test.lpcb',size:bytes.length,sha256:hash(bytes),md5:createHash('md5').update(bytes).digest('hex'),drive_id:'file-institution'};
+ const file={id:p.drive_id,name:p.name,version:'1',trashed:false,parents:[folderId],size:p.size,md5Checksum:p.md5,sha256Checksum:p.sha256,appProperties:{lpc_backup_id:p.id,lpc_sha256:p.sha256},capabilities:{canDownload:true}};
+ let info=file,media=bytes,change=false;
+ const verify=await driveReader({env:driveEnv,folderId,transport:async(url,opts)=>{
+  if(url.includes('oauth2'))return Response.json({access_token:'fixture'});
+  if(url.includes('/'+folderId+'?'))return Response.json({mimeType:'application/vnd.google-apps.folder',trashed:false,capabilities:{canAddChildren:true}});
+  assert.equal(opts.method,undefined);assert.equal(opts.redirect,'error');
+  if(url.includes('alt=media')){if(change)info={...file,version:'2'};return new Response(media)}
+  return Response.json(info);
+ }});
+ for(const update of [{trashed:true},{parents:['another']},{capabilities:{canDownload:false}},{sha256Checksum:'bad'},{appProperties:{}},{size:0},{id:'other'}]){
+  info={...file,...update};assert.equal(await verify(p),false);
+ }
+ info=file;
+ for(media of [bytes.subarray(1),Buffer.from('corrupt'),Buffer.alloc(20)])assert.equal(await verify(p),false);
+ media=bytes;assert.equal(await verify(p),true);change=true;assert.equal(await verify(p),false);
+});
+test('reserva de espaço é medida de novo, sem permitir gerar pacote quando o Drive falha',async t=>{
+ const f=fixture(t);let attempts=0;
+ t.mock.method(fsp,'statfs',async()=>({bavail:1,bsize:1}));
+ await assert.rejects(recoverySpace({...f,prepareSpace:async()=>{attempts++}}),{status:507});
+ assert.equal(attempts,1);
+ f.store.backupSettings(f.admin,{public_key:keys.publicKey,key_saved:true,enabled:true,interval_hours:4,drive_folder:'',version:1});
+ await assert.rejects(f.store.backupTick(),{status:507});await f.store.backupTick();
+ assert.match(f.store.backupStatus(f.admin).last_run.error,/Espaço insuficiente/);
+ assert.equal(f.db.prepare('SELECT count(*) n FROM recovery_runs').get().n,1);
+});
 test('Drive confere checksum, evita duplicata e rejeita redirecionamento ou resposta divergente',async t=>{
  const f=fixture(t),p=await f.create();let puts=0,existing=false,wrong=false,evil=false;
  const transport=async(url,o)=>{if(url.includes('oauth2'))return Response.json({access_token:'test-access'});if(url.includes('capabilities'))return Response.json({mimeType:'application/vnd.google-apps.folder',capabilities:{canAddChildren:true}});if(o?.method==='POST')return new Response('',{headers:{location:evil?'https://evil.test/upload/drive/x':'https://www.googleapis.com/upload/drive/v3/files?upload_id=test'}});if(o?.method==='PUT'){puts++;const chunks=[];for await(const c of o.body)chunks.push(c);assert.equal(hash(Buffer.concat(chunks)),p.sha256);return Response.json({id:'drive-file',size:String(p.size),md5Checksum:wrong?'wrong':p.md5})}return Response.json({files:existing?[{id:'existing',size:String(p.size),md5Checksum:p.md5}]:[]})};

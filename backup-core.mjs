@@ -61,13 +61,19 @@ async function copyChecked(fromRoot,name,toRoot,toName,files,budget){
  const after=await fsp.stat(full);if(after.size!==stat.size||after.mtimeMs!==stat.mtimeMs)throw err('Um arquivo mudou durante o backup. Tente novamente.');
  files.push({path:toName,size:stat.size,sha256:await digestFile(dest)});
 }
-export async function recoverySpace({dataDir,appRoot=APP_ROOT}){
+export async function recoverySpace({dataDir,appRoot=APP_ROOT,prepareSpace}){
  const checked=checkDatabase(path.join(dataDir,'portal.sqlite'));let bytes=(await fsp.stat(path.join(dataDir,'portal.sqlite'))).size;
  for(const name of checked.objects)bytes+=(await regularFile(path.join(dataDir,'objects'),name)).stat.size;
  for(const entry of await fsp.readdir(appRoot,{withFileTypes:true}))if(entry.isFile()&&(/\.(mjs|js|json|md|txt)$/.test(entry.name)||entry.name==='render.yaml'))bytes+=(await fsp.stat(path.join(appRoot,entry.name))).size;
  for(const directory of ['dist','data'])if(fs.existsSync(path.join(appRoot,directory)))for(const name of await walk(path.join(appRoot,directory)))bytes+=(await regularFile(appRoot,directory+'/'+name)).stat.size;
  if(bytes>MAX_BYTES)throw err('Backup excede o limite de 2 GB. Amplie a estratégia de armazenamento antes de continuar.');
- const disk=await fsp.statfs(dataDir),required=Math.ceil(bytes*2.2)+256*1024*1024,free=disk.bavail*disk.bsize;
+ const available=async()=>{const disk=await fsp.statfs(dataDir);return disk.bavail*disk.bsize};
+ const required=Math.ceil(bytes*2.2)+256*1024*1024;
+ let free=await available();
+ if(prepareSpace&&free<required+bytes){
+  await prepareSpace({target:required+6*bytes,available});
+  free=await available();
+ }
  if(free<required)throw Object.assign(Error('Espaço insuficiente para cópia temporária e reserva de segurança.'),{status:507});return {bytes,required,free};
 }
 async function encryptArchive(stage,files,output,keyInfo,headerData){
@@ -76,9 +82,9 @@ async function encryptArchive(stage,files,output,keyInfo,headerData){
  await fsp.writeFile(output,aad,{flag:'wx',mode:0o600});const cipher=createCipheriv('aes-256-gcm',secret,iv);cipher.setAAD(aad);
  try{await pipeline(tar.c({cwd:stage,gzip:true,portable:true,noMtime:true,strict:true},files),cipher,fs.createWriteStream(output,{flags:'a',mode:0o600}));await fsp.appendFile(output,cipher.getAuthTag());}finally{secret.fill(0)}
 }
-export async function createRecoveryPackage({dataDir,env,publicKey,outputDir,appRoot=APP_ROOT,clock=()=>new Date()}){
+export async function createRecoveryPackage({dataDir,env,publicKey,outputDir,appRoot=APP_ROOT,clock=()=>new Date(),prepareSpace}){
  const root=path.resolve(dataDir),out=path.resolve(outputDir);if(!path.isAbsolute(dataDir)||!path.isAbsolute(outputDir)||out===root||within(root+'/objects',out)||out===path.join(root,'objects'))throw err('Destino de backup inválido.');
- publicKeyInfo(publicKey);await regularFile(root,'portal.sqlite');await recoverySpace({dataDir:root,appRoot});await fsp.mkdir(out,{recursive:true,mode:0o700});
+ publicKeyInfo(publicKey);await regularFile(root,'portal.sqlite');await recoverySpace({dataDir:root,appRoot,prepareSpace});await fsp.mkdir(out,{recursive:true,mode:0o700});
  const stamp=clock().toISOString(),id=randomUUID(),name='backup-'+stamp.replace(/[-:.]/g,'')+'-'+id+'.lpcb',partial=path.join(out,name+'.partial'),file=path.join(out,name);
  const stage=await fsp.mkdtemp(path.join(out,'.backup-work-'));await fsp.chmod(stage,0o700);
  try{
