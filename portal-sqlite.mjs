@@ -11,6 +11,7 @@ import {quickIntake} from './quick-intake.mjs';
 import {classReview} from './class-review.mjs';
 import {operationsTools} from './operations-tools.mjs';
 import {whatsappNotices} from './whatsapp-notices.mjs';
+import {rollcallInbox} from './ycloud-rollcall.mjs';
 import {whatsappAgendaBot} from './whatsapp-agenda-bot.mjs';
 import {classEvidence} from './class-evidence.mjs';
 import {unitScope,scopedSecretaryStore} from './unit-scope.mjs';
@@ -56,7 +57,7 @@ const sha=v=>createHash('sha256').update(v).digest('hex');
 const emailValid=email=>typeof email==='string'&&email.length<=254&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 const brDate=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'});
 function dayOf(date){const p=Object.fromEntries(brDate.formatToParts(new Date(date)).map(p=>[p.type,p.value]));return `${p.year}-${p.month}-${p.day}`}
-export function createSqliteStore(env,{transport=fetch}={}){
+export function createSqliteStore(env,{transport=fetch,onRollcallInbox}={}){
  const root=path.resolve(env.PORTAL_DATA_DIR),publicRoot=path.join(path.dirname(fileURLToPath(import.meta.url)),'dist');
  if(!path.isAbsolute(env.PORTAL_DATA_DIR)||root===publicRoot||root.startsWith(publicRoot+path.sep)||!env.PORTAL_SECRET||env.PORTAL_SECRET.length<32)throw Error('Diretório privado ou segredo inválido.');
  if(env.RENDER==='true'&&(env.PERSISTENT_STORAGE_CONFIRMED!=='true'||!(root==='/var/data'||root.startsWith('/var/data/'))))throw Error('Configure e confirme o disco persistente /var/data antes de habilitar o portal.');
@@ -92,6 +93,9 @@ export function createSqliteStore(env,{transport=fetch}={}){
  const agendaNotices=appointmentNotices({db,get,all,run,tx,audit,env,transport,emailAllowedAddress,professionalApproved:professionals.professionalApproved});
  insights=attendanceInsights({db,get,all,run,tx,requireRole,scope,audit,env,transport,officialStart,emailAllowed});
  rollcalls=rollcallTools({db,get,all,run,tx,requireRole,scope,audit,env,transport,officialStart,setOfficialStart,emailAllowed,requireAttendanceWrite:project.requireAttendanceWrite,canAttendanceWrite:project.canAttendanceWrite});
+ // The Inbox worker is private to the service, never exposed through the portal API.
+ const inbox=rollcallInbox({db,get,all,run,tx,audit,env,rollcalls});
+ onRollcallInbox?.(inbox);
  db.exec('CREATE TABLE IF NOT EXISTS student_sequences(prefix TEXT PRIMARY KEY,last_number INTEGER NOT NULL CHECK(last_number BETWEEN 0 AND 999999))');
  const initial=env.BOOTSTRAP_ADMIN_EMAIL?.trim().toLowerCase();
  if(initial&&emailValid(initial)&&!get("SELECT user_id FROM members WHERE role='admin'")){
@@ -117,7 +121,7 @@ export function createSqliteStore(env,{transport=fetch}={}){
   ...diagnostics({db,get,all,run,tx,requireRole,scope,audit}),
   ...contactSettings({db,get,run,tx,requireRole,audit}),...insights,...rollcalls,...staff,...project,...evidence,...teaching,...professionals,...scheduling,...workforce,...studentDetails({db,get,all,run,tx,requireRole,scope,audit,officialStart,absenceStart:()=>insights.readAbsencePolicy().count_from,onManualRegistration:(actor,p,id)=>{if(p.quick_intake_id)api.attachIntakeRegistration(actor,p.quick_intake_id,id)}}),
   ...agendaNotices,
-  ...whatsappNotices({db,get,all,run,tx,requireRole,audit,env,transport,targets:()=>[...insights.absenceWhatsappTargets(),...rollcalls.rollcallWhatsappTargets()]}),
+  ...whatsappNotices({db,get,all,run,tx,requireRole,audit,env,transport,targets:()=>[...insights.absenceWhatsappTargets(),...(inbox.routed()?[]:rollcalls.rollcallWhatsappTargets())]}),
   ...whatsappAgendaBot({db,get,all,run,tx,env,transport,scheduling,professionalApproved:professionals.professionalApproved,audit}),
   async sendBookingNotice(actor,id){await scheduling.booking(actor,id);await agendaNotices.sendPrivateNotice(id)},
   close:()=>db.close(),

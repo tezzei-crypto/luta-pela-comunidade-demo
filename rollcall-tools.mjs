@@ -6,6 +6,16 @@ import {localDay} from './professional-tools.mjs';
 const defaults={enabled:true,teacher_email:true,manager_email:true,grace_minutes:720,repeat_hours:24,max_notices:2,quiet_start:20,quiet_end:8,version:0};
 const brParts=clock=>Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',hourCycle:'h23'}).formatToParts(clock).map(p=>[p.type,p.value]));
 const brDay=clock=>{const p=brParts(clock);return `${p.year}-${p.month}-${p.day}`};
+function quiet(p,clock){const h=Number(brParts(clock).hour);return p.quiet_start!==p.quiet_end&&(p.quiet_start>p.quiet_end?(h>=p.quiet_start||h<p.quiet_end):(h>=p.quiet_start&&h<p.quiet_end))}
+// Run after reconciliation. Both routes use the same policy, clock and open issues.
+export function dueWhatsappRollcalls(get,all,clock){
+ const p={...defaults,...JSON.parse(get('SELECT value FROM rollcall_policy WHERE id=1').value)};
+ if(!p.enabled||quiet(p,clock))return [];
+ return all(`SELECT i.*,g.label,g.start_time,g.end_time FROM rollcall_issues i
+   JOIN class_groups g ON g.id=i.group_id AND g.unit=i.unit
+   WHERE i.status='open' AND g.active=1 AND i.marked<i.expected ORDER BY i.day,g.start_time,i.id`)
+   .filter(i=>+clock>=+new Date(i.day+'T'+i.end_time+':00-03:00')+p.grace_minutes*60000);
+}
 export function rollcallTools({db,get,all,run,tx,requireRole,scope,audit,env,transport,requireAttendanceWrite,canAttendanceWrite,emailAllowed=()=>true,officialStart=()=>'',setOfficialStart=()=>{}}){
  db.exec(`CREATE TABLE IF NOT EXISTS attendance_monitor_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS rollcall_issues(id TEXT PRIMARY KEY,group_id TEXT NOT NULL REFERENCES class_groups(id),day TEXT NOT NULL,unit TEXT NOT NULL,
@@ -65,11 +75,16 @@ export function rollcallTools({db,get,all,run,tx,requireRole,scope,audit,env,tra
  }
  function access(actor){return requireRole(actor,['admin','secretary','teacher'])}
  function settings(actor){const m=access(actor);return {...policy(),official_start_date:officialStart(),can_edit:m.role==='admin',mail_configured:!!(env.RESEND_API_KEY&&env.MAIL_FROM),time_zone:'America/Sao_Paulo',check_interval_minutes:5}}
- function quiet(p,clock){const h=Number(brParts(clock).hour);return p.quiet_start!==p.quiet_end&&(p.quiet_start>p.quiet_end?(h>=p.quiet_start||h<p.quiet_end):(h>=p.quiet_start&&h<p.quiet_end))}
  let delivering=false;
  return {
   rollcallReconcile:reconcile,
-  rollcallWhatsappTargets(clock=new Date()){const p=policy();tx(()=>reconcile(clock));if(!p.enabled||quiet(p,clock))return [];return all("SELECT * FROM rollcall_issues WHERE status='open'").filter(i=>+clock>=+new Date(i.day+'T'+get('SELECT end_time FROM class_groups WHERE id=?',i.group_id).end_time+':00-03:00')+p.grace_minutes*60000).flatMap(i=>{const g=get('SELECT * FROM class_groups WHERE id=?',i.group_id),people=[...recipients(g,i.day,{...p,teacher_email:true,manager_email:true}),...monitorRecipients(g.unit)];return [...new Set(people.map(m=>m.user_id))].map(user_id=>({kind:'rollcall',issue_id:i.id,user_id}))})},
+  rollcallWhatsappTargets(clock=new Date()){
+   tx(()=>reconcile(clock));
+   return dueWhatsappRollcalls(get,all,clock).flatMap(i=>{
+    const g={id:i.group_id,unit:i.unit},people=[...recipients(g,i.day,{teacher_email:true,manager_email:true}),...monitorRecipients(g.unit)];
+    return [...new Set(people.map(m=>m.user_id))].map(user_id=>({kind:'rollcall',issue_id:i.id,user_id}));
+   });
+  },
   checkRollcalls:clock=>tx(()=>reconcile(clock)),
   async rollcallSettings(actor){return settings(actor)},
   async saveRollcallSettings(actor,input){return tx(()=>{
